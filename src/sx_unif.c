@@ -116,9 +116,40 @@ static void unif_forward_ref(sx_unif_ws *ws, int fmax, double t, double N, const
     }
 }
 
+#ifdef SX_SELFCHECK
+/* Self-checking build (make selfcheck): every result of a lean function is compared, bit for
+ * bit, with the release loop; a difference stops the program.  Counters go to stderr at exit. */
+static unsigned long sc_calls[6], sc_entries;
+static void sc_report(void)
+{
+    fprintf(stderr, "[selfcheck] forward: lean %lu, declined %lu; column: lean %lu, declined %lu; column head: lean %lu, declined %lu; entries compared %lu\n",
+            sc_calls[0], sc_calls[1], sc_calls[2], sc_calls[3], sc_calls[4], sc_calls[5], sc_entries);
+}
+static void sc_compare(const char *what, int kind, int ok, const double *lean, const double *ref, int n, int a, int b, double t, double N)
+{
+    static int registered = 0;
+    if (!__sync_lock_test_and_set(&registered, 1)) atexit(sc_report);
+    __sync_fetch_and_add(&sc_calls[2 * kind + (ok ? 0 : 1)], 1);
+    if (!ok) return;
+    __sync_fetch_and_add(&sc_entries, (unsigned long)n);
+    if (memcmp(lean, ref, sizeof(double) * (size_t)n) != 0) {
+        fprintf(stderr, "SELFCHECK MISMATCH %s (%d, %d, t=%.17g, N=%.17g, %d entries)\n", what, a, b, t, N, n);
+        abort();
+    }
+}
+#endif
+
 static void unif_forward_core(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out)
 {
+#ifdef SX_SELFCHECK
+    double *ref = sx_malloc(sizeof(double) * (size_t)(fmax + 1));
+    unif_forward_ref(ws, fmax, t, N, v, ref);
+    sc_compare("forward", 0, unif_forward_lean(ws, fmax, t, N, v, out), out, ref, fmax + 1, fmax, 0, t, N);
+    memcpy(out, ref, sizeof(double) * (size_t)(fmax + 1));
+    free(ref);
+#else
     if (!unif_forward_lean(ws, fmax, t, N, v, out)) unif_forward_ref(ws, fmax, t, N, v, out);
+#endif
 }
 
 /* Adaptive uniformisation: the pure-death chain leaves high states quickly,
@@ -346,7 +377,16 @@ static int unif_forward_lean(sx_unif_ws *ws, int fmax, double t, double N, const
 
 static void unif_column_core(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out)
 {
+#ifdef SX_SELFCHECK
+    int n = kmax - o + 1;
+    double *ref = sx_malloc(sizeof(double) * (size_t)n);
+    unif_column_ref(ws, kmax, o, t, N, ref);
+    sc_compare("column", 1, unif_column_lean(ws, kmax, o, t, N, out, n), out, ref, n, kmax, o, t, N);
+    memcpy(out, ref, sizeof(double) * (size_t)n);
+    free(ref);
+#else
     if (!unif_column_lean(ws, kmax, o, t, N, out, kmax - o + 1)) unif_column_ref(ws, kmax, o, t, N, out);
+#endif
 }
 
 void sx_unif_column_head(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out, int nk)
@@ -355,7 +395,18 @@ void sx_unif_column_head(sx_unif_ws *ws, int kmax, int o, double t, double N, do
     if (nk > n) nk = n;
     if (nk <= 0) return;
     if (nk == n) { sx_unif_column(ws, kmax, o, t, N, out); return; }
+#ifdef SX_SELFCHECK
+    if (t > 0 && lam(kmax, N) * t <= SX_UNIF_MAX_LAMBDA_T) {
+        double *ref = sx_malloc(sizeof(double) * (size_t)n);
+        unif_column_ref(ws, kmax, o, t, N, ref);
+        sc_compare("column head", 2, unif_column_lean(ws, kmax, o, t, N, out, nk), out, ref, nk, kmax, o, t, N);
+        memcpy(out, ref, sizeof(double) * (size_t)nk);
+        free(ref);
+        return;
+    }
+#else
     if (t > 0 && lam(kmax, N) * t <= SX_UNIF_MAX_LAMBDA_T && unif_column_lean(ws, kmax, o, t, N, out, nk)) return;
+#endif
     double *full = sx_malloc(sizeof(double) * (size_t)n);
     sx_unif_column(ws, kmax, o, t, N, full);
     memcpy(out, full, sizeof(double) * (size_t)nk);

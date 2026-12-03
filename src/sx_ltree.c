@@ -630,7 +630,7 @@ static int nonzero_range(const double *v, int n, int *lo, int *hi)
     return 1;
 }
 
-int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
+static int calc_probs_fast(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
 {
     int *max_nlin = NULL, i, j, fmax_nlin = 0, return_nlin = 0, nbranch_wlin = 0;
     double bkp_prob = 0;
@@ -640,8 +640,8 @@ int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, 
         max_nlin = sx_calloc((size_t)nch, sizeof(int));
         for (i = 0; i < nch; ++i) {
             int c = SX_CHILD(t, node, i);
-            if (i == 1 && (kind == DUP || kind == TRFR || kind == GC)) max_nlin[i] = sx_calc_probs_nlineages_fast(t, c, Ne, 1, ws);
-            else max_nlin[i] = sx_calc_probs_nlineages_fast(t, c, Ne, in_subtree, ws);
+            if (i == 1 && (kind == DUP || kind == TRFR || kind == GC)) max_nlin[i] = calc_probs_fast(t, c, Ne, 1, ws);
+            else max_nlin[i] = calc_probs_fast(t, c, Ne, in_subtree, ws);
             fmax_nlin += max_nlin[i];
             if (max_nlin[i] != 0) ++nbranch_wlin;
         }
@@ -737,6 +737,136 @@ int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, 
     free(max_nlin);
     t->fmax_nlin[node] = return_nlin;
     return return_nlin;
+}
+
+#ifdef SX_SELFCHECK
+/* Self-checking build (make selfcheck): after calc_probs_fast, all vectors are computed again by
+ * the function of release 1.0.0 (below, unchanged but for its name and the recorded lengths)
+ * and compared entry by entry, the entries that are not stored included; fmax_nlin and n_olin
+ * are compared too.  A difference stops the program.  Counters go to stderr at exit. */
+static __thread int *sc_len = NULL;
+static unsigned long sc_trees, sc_nodes, sc_entries;
+static void sc_report(void) { fprintf(stderr, "[selfcheck] lineage-count vectors: %lu locus trees, %lu nodes, %lu entries compared\n", sc_trees, sc_nodes, sc_entries); }
+
+static int calc_probs_release(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
+{
+    int *max_nlin = NULL, i, j, k, fmax_nlin = 0, combfmax_nlin = 1, return_nlin = 0, nbranch_wlin = 0;
+    double bkp_prob = 0;
+    int nch = t->n_child[node], kind = t->kind[node];
+    if (nch != 0) {
+        max_nlin = sx_calloc((size_t)nch, sizeof(int));
+        for (i = 0; i < nch; ++i) {
+            int c = SX_CHILD(t, node, i);
+            if (i == 1 && (kind == DUP || kind == TRFR || kind == GC)) max_nlin[i] = calc_probs_release(t, c, Ne, 1, ws);
+            else max_nlin[i] = calc_probs_release(t, c, Ne, in_subtree, ws);
+            fmax_nlin += max_nlin[i];
+            combfmax_nlin *= max_nlin[i];
+            if (max_nlin[i] != 0) ++nbranch_wlin;
+        }
+        if (in_subtree == 1) {
+            free(t->i_probs[node]); free(t->i_combprobs[node]); free(t->o_probs[node]);
+            t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
+            t->i_combprobs[node] = NULL;   /* split probabilities are recomputed at sampling time */
+            t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double)); sc_len[node] = fmax_nlin + 1;
+            int c0 = SX_CHILD(t, node, 0), c1 = nch > 1 ? SX_CHILD(t, node, 1) : -1;
+            if (nch > 1 && max_nlin[1] == 1) { bkp_prob = t->o_probs[c1][1]; t->o_probs[c1][1] = 1; }
+            switch (nbranch_wlin) {
+            case 2:
+                k = 0;
+                for (i = 2; i <= fmax_nlin; ++i)
+                    for (j = 1; j < i; ++j)
+                        if (j <= max_nlin[0] && (i - j) <= max_nlin[1]) {
+                            t->i_probs[node][i] += t->o_probs[c0][j] * t->o_probs[c1][i - j];
+                            ++k;
+                        }
+                break;
+            case 1:
+                for (j = 0; j < nch; ++j)
+                    if (max_nlin[j] != 0) {
+                        int cj = SX_CHILD(t, node, j);
+                        for (i = 1; i <= fmax_nlin; ++i) t->i_probs[node][i] = t->o_probs[cj][i];
+                        break;
+                    }
+                break;
+            case 0:
+                fmax_nlin = 0; t->i_probs[node][0] = 1; t->o_probs[node][0] = 1;
+                break;
+            default:
+                sx_check(SX_UNEXPECTED_VALUE, "Not implemented yet\n");
+            }
+        }
+    } else {
+        fmax_nlin = t->n_ilin[node];
+        free(t->i_probs[node]); free(t->o_probs[node]);
+        t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
+        t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double)); sc_len[node] = fmax_nlin + 1;
+        t->i_probs[node][fmax_nlin] = 1;
+    }
+    return_nlin = fmax_nlin;
+    if (in_subtree == 1) {
+        int anc = t->anc[node];
+        if (anc == -1 || fmax_nlin == 0) { t->n_olin[node] = 0; t->o_probs[node][0] = 1; return_nlin = 0; }
+        else if (fmax_nlin == 1) { t->n_olin[node] = 1; t->o_probs[node][1] = 1; }
+        else {
+            /* o_probs = i_probs transported through the branch */
+            sx_unif_forward(ws, fmax_nlin, t->gen_length[node], (double)(t->Ne_b[node] == 0 ? Ne : t->Ne_b[node]), t->i_probs[node], t->o_probs[node]);
+            if (anc != -1 && ((t->kind[anc] == DUP || t->kind[anc] == TRFR || t->kind[anc] == GC) && SX_CHILD(t, anc, 1) == node)) { t->n_olin[node] = 1; return_nlin = 1; }
+        }
+        if (nch > 0 && max_nlin[1] == 1) t->o_probs[SX_CHILD(t, node, 1)][1] = bkp_prob;
+    }
+    free(max_nlin);
+    t->fmax_nlin[node] = return_nlin;
+    return return_nlin;
+}
+
+static void sc_vector(const char *what, int node, const double *ref, int ref_len, const double *v, int len)
+{
+    for (int k = 0; k < ref_len || k < len; ++k) {
+        double x = k < len ? v[k] : 0.0, y = k < ref_len ? ref[k] : 0.0;
+        if (memcmp(&x, &y, sizeof(double)) != 0) {
+            fprintf(stderr, "SELFCHECK MISMATCH %s of node %d, entry %d: release %.17g, now %.17g (%d stored of %d)\n", what, node, k, y, x, len, ref_len);
+            abort();
+        }
+    }
+    __sync_fetch_and_add(&sc_entries, (unsigned long)ref_len);
+}
+
+static void selfcheck_probs(sx_ltree *t, int root, int Ne, sx_unif_ws *ws)
+{
+    static int registered = 0;
+    if (!__sync_lock_test_and_set(&registered, 1)) atexit(sc_report);
+    int n = t->n_nodes;
+    double **ip = sx_malloc(sizeof(double *) * (size_t)n), **op = sx_malloc(sizeof(double *) * (size_t)n);
+    int *il = sx_malloc(sizeof(int) * (size_t)n), *ol = sx_malloc(sizeof(int) * (size_t)n), *fm = sx_malloc(sizeof(int) * (size_t)n), *no = sx_malloc(sizeof(int) * (size_t)n);
+    sc_len = sx_calloc((size_t)n, sizeof(int));
+    for (int i = 0; i < n; ++i) {
+        ip[i] = t->i_probs[i]; op[i] = t->o_probs[i]; il[i] = t->ip_len[i]; ol[i] = t->op_len[i]; fm[i] = t->fmax_nlin[i]; no[i] = t->n_olin[i];
+        t->i_probs[i] = NULL; t->o_probs[i] = NULL;
+    }
+    calc_probs_release(t, root, Ne, 0, ws);
+    for (int i = 0; i < n; ++i) {
+        if (fm[i] != t->fmax_nlin[i] || no[i] != t->n_olin[i]) { fprintf(stderr, "SELFCHECK MISMATCH node %d: fmax_nlin %d, now %d; n_olin %d, now %d\n", i, t->fmax_nlin[i], fm[i], t->n_olin[i], no[i]); abort(); }
+        if (ip[i] != NULL || op[i] != NULL) {
+            if (!ip[i] || !op[i] || !t->i_probs[i] || !t->o_probs[i]) { fprintf(stderr, "SELFCHECK MISMATCH node %d: a vector is missing\n", i); abort(); }
+            sc_vector("i_probs", i, t->i_probs[i], sc_len[i], ip[i], il[i]);
+            sc_vector("o_probs", i, t->o_probs[i], sc_len[i], op[i], ol[i]);
+            __sync_fetch_and_add(&sc_nodes, 1);
+        } else if (t->n_child[i] != 0 && (t->i_probs[i] || t->o_probs[i])) { fprintf(stderr, "SELFCHECK MISMATCH node %d: the release has vectors here\n", i); abort(); }
+        free(t->i_probs[i]); free(t->o_probs[i]);
+        t->i_probs[i] = ip[i]; t->o_probs[i] = op[i]; t->ip_len[i] = il[i]; t->op_len[i] = ol[i];
+    }
+    __sync_fetch_and_add(&sc_trees, 1);
+    free(ip); free(op); free(il); free(ol); free(fm); free(no); free(sc_len); sc_len = NULL;
+}
+#endif
+
+int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
+{
+    int r = calc_probs_fast(t, node, Ne, in_subtree, ws);
+#ifdef SX_SELFCHECK
+    if (in_subtree == 0) selfcheck_probs(t, node, Ne, ws);
+#endif
+    return r;
 }
 
 void sx_sample_nlineages_fast(sx_ltree *t, int node, int Ne, gsl_rng *seed, sx_unif_ws *ws)

@@ -34,6 +34,17 @@ build/%.o: src/%.c src/*.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
 
+# Self-checking build: every lineage-count vector and every result of a lean series is compared,
+# bit for bit, with what the functions of release 1.0.0 compute (a difference aborts).  It is slow
+# and needs the memory of the release; run it on any fast-mode command, e.g. through
+# tests/verify_identity.py --new bin/simphy-x-selfcheck.
+SCBIN := bin/simphy-x-selfcheck
+selfcheck: $(SCBIN)
+$(SCBIN): $(SRC) src/*.h
+	@mkdir -p bin
+	$(CC) $(CFLAGS) -DSX_SELFCHECK $(CPPFLAGS) $(LDFLAGS) -static $(SRC) -o $@ -Wl,--whole-archive -lpthread -Wl,--no-whole-archive -lgsl -lgslcblas -lsqlite3 -lmpfr -lgmp -lm -ldl 2>&1 | grep -v "dlopen' in statically linked\|unixDlOpen" || true
+	@test -x $@ && echo "built $@"
+
 TESTSRC := src/sx_unif.c src/sx_coal.c src/sx_common.c src/sx_rng.c
 TESTLIBS := -Wl,-Bstatic -lgsl -lgslcblas -lmpfr -lgmp -Wl,-Bdynamic -lm -lpthread
 
@@ -97,4 +108,4 @@ install: $(BIN)
 clean:
 	rm -rf build bin
 
-.PHONY: all clean tests check install static dynamic oracle
+.PHONY: all clean tests check install static dynamic oracle selfcheck
