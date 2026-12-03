@@ -53,7 +53,12 @@ build/compat_prob_test: tests/compat_prob_test.c $(TESTSRC) src/*.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $< $(TESTSRC) -o $@ $(TESTLIBS)
 
-tests: build/unif_test build/bridge_exact_test build/bridge_vs_inversion build/simphy_cdf_check build/compat_prob_test
+# lean_test includes src/sx_unif.c itself (it compares static functions of that file)
+build/lean_test: tests/lean_test.c $(TESTSRC) src/*.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-function $(CPPFLAGS) $(LDFLAGS) $< $(filter-out src/sx_unif.c,$(TESTSRC)) -o $@ $(TESTLIBS)
+
+tests: build/unif_test build/bridge_exact_test build/bridge_vs_inversion build/simphy_cdf_check build/compat_prob_test build/lean_test
 
 # SimPhy 1.0.2 built from the upstream tag (git submodule upstream/SimPhy): the reference for `make check`
 ORACLE := upstream/SimPhy/bin/simphy_ref
@@ -67,8 +72,9 @@ $(ORACLE):
 	$(CC) -O2 -w $(CPPFLAGS) $(LDFLAGS) $(UPSRC) -o $@ $(LIBS)
 
 # numerics unit test + byte-exact matrix against the reference build
-check: $(BIN) $(ORACLE) build/unif_test
+check: $(BIN) $(ORACLE) build/unif_test build/lean_test
 	./build/unif_test
+	./build/lean_test 2000 1 300
 	tests/verify_compat.sh /tmp/simphy-x-verify 1 4
 
 # Windows x86-64: cross-compiled with MinGW-w64 against static GSL, MPFR, GMP

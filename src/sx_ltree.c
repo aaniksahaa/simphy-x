@@ -755,7 +755,6 @@ void sx_sample_nlineages_fast(sx_ltree *t, int node, int Ne, gsl_rng *seed, sx_u
     if (o < ktmax) {
         /* P(kt | o) ∝ P_{kt,o}(t) i_probs[kt] for kt in [o..ktmax]; column by uniformisation */
         int n = ktmax - o + 1;
-        double *col = sx_malloc(sizeof(double) * (size_t)n);
         double Nn = (double)(t->Ne_b[node] != 0 ? t->Ne_b[node] : Ne);
         double LT = (double)ktmax * (double)(ktmax - 1) / (2.0 * Nn) * t->gen_length[node];
         double tot = 0;
@@ -763,8 +762,9 @@ void sx_sample_nlineages_fast(sx_ltree *t, int node, int Ne, gsl_rng *seed, sx_u
          * weights add nothing to tot and are never selected, so they are not formed. */
         int nk = t->ip_len[node] - o < n ? t->ip_len[node] - o : n;
         if (nk < 0) nk = 0;
+        double *col = sx_malloc(sizeof(double) * (size_t)(nk > 0 ? nk : 1));
         if (LT <= SX_UNIF_MAX_LAMBDA_T) {
-            sx_unif_column(ws, ktmax, o, t->gen_length[node], Nn, col);
+            sx_unif_column_head(ws, ktmax, o, t->gen_length[node], Nn, col, nk);
             for (int k = 0; k < nk; ++k) { col[k] *= t->i_probs[node][o + k]; tot += col[k]; }
         } else {
             /* many expected events: posterior weights decay super-exponentially in kt;

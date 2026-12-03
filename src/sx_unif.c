@@ -70,7 +70,9 @@ static inline double renorm(double *v, int n)
 }
 
 /* ---- forward transport: out = v e^{Qt} over states 0..fmax ---- */
-static void unif_forward_core(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out)
+static int unif_forward_lean(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out);
+
+static void unif_forward_ref(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out)
 {
     double Lam = lam(fmax, N), lt = Lam * t;
     int n = fmax + 1, J = fmax;
@@ -114,6 +116,11 @@ static void unif_forward_core(sx_unif_ws *ws, int fmax, double t, double N, cons
     }
 }
 
+static void unif_forward_core(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out)
+{
+    if (!unif_forward_lean(ws, fmax, t, N, v, out)) unif_forward_ref(ws, fmax, t, N, v, out);
+}
+
 /* Adaptive uniformisation: the pure-death chain leaves high states quickly,
  * so the active state space and the uniformisation rate are shrunk piecewise.
  * Total cost is O(fmax^2) regardless of the branch length. */
@@ -151,7 +158,7 @@ void sx_unif_forward(sx_unif_ws *ws, int fmax, double t, double N, const double 
 }
 
 /* ---- column: out[k-o] = P_{k,o}(t), k in [o..kmax] ---- */
-static void unif_column_core(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out)
+static void unif_column_ref(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out)
 {
     int n = kmax - o + 1, J = n - 1;
     double Lam = lam(kmax, N), lt = Lam * t;
@@ -192,6 +199,167 @@ static void unif_column_core(sx_unif_ws *ws, int kmax, int o, double t, double N
         }
         hi = hi * 2 + 100;
     }
+}
+
+/* ---- the two series without most of their bookkeeping ----
+ *
+ * unif_forward_ref and unif_column_ref (below, the loops of release 1.0.0) take the logarithm of
+ * every running entry at every step, only to decide at which step to stop.  The lean versions
+ * compute the same sums with the same operations and settle the stopping step differently:
+ *
+ *  1. The reference stops at the first step m >= m0 = max(J, first m > lt) at which every entry is
+ *     "small" (its term is e^-46 below the entry's largest term).  The lean run follows two
+ *     entries exactly as the reference does (same logarithms, same comparisons).  At a step at
+ *     which one of them is not small the reference does not stop.  Let mu be the first step from
+ *     m0 on at which neither blocks: the reference adds every term up to mu at least.
+ *  2. Dead terms.  Beyond the Poisson mode the log weights decrease (their rounding error stays
+ *     far below the margins used here for every step count this program can reach), a later
+ *     rescaling only lowers them, and the running entries are at most 1.  So once the factor
+ *     exp(e - E) of a term is zero, or below 2^-80 times the smallest sum, neither that term nor
+ *     any later one can change a sum or move E.
+ *  3. The lean run goes on until the terms are dead and declines if a term after mu changes one
+ *     of its sums.  If none does, the reference, wherever it stops, has added the same terms plus
+ *     terms that change nothing: the sums are equal bit for bit.
+ *
+ * The column recurrence is lower triangular (entry k uses entries k and k - 1 of the previous
+ * step), so its first nk entries can also be advanced alone.  The only thing they share with the
+ * others is the rescaling of the running vector.  Before the first rescaling every entry is in
+ * [0, 1] (lk and 1 - lk are in [0, 1], and a * (1 - lk) + b * lk with a, b in [0, 1] rounds to
+ * at most 1), so the full run rescales only when its largest entry is below 1e-100; while the
+ * largest of the first nk entries is at least 1e-100 it has not rescaled.  The lineage-count
+ * sampler needs only these entries: it multiplies the others by a probability that is exactly 0.
+ *
+ * A lean function returns 1 if its output is what the reference computes, bit for bit, and 0 if
+ * that cannot be guaranteed (the caller then runs the reference). */
+#define SX_LEAN_DEAD_LOG 770.0     /* exp(x) is zero below x = -745.2 */
+#define SX_LEAN_DEAD_REL 0x1p-80   /* half an ulp is 2^-54 */
+#define SX_LEAN_MAX_STEPS (1 << 25)
+
+/* One entry followed as the reference follows all of them: returns 1 if it is not small at this step. */
+static inline int lean_blocks(double x, double e, double *best)
+{
+    double lc = x > 0 ? e + log(x) : -INFINITY;
+    if (lc > *best) *best = lc;
+    return *best > -INFINITY && lc >= *best - SX_TAIL_LOG;
+}
+
+/* The accumulation step once the reference may have stopped: returns 1 if the term would change a sum. */
+static inline int lean_term_changes(const lacc *a, const double *acc, int n, double e, const double *vec)
+{
+    if (e > a->E + 200.0) return 1;
+    double f = exp(e - a->E);
+    if (f == 0.0) return 0;
+    for (int k = 0; k < n; ++k) if (acc[k] + f * vec[k] != acc[k]) return 1;
+    return 0;
+}
+
+/* Returns 1 if no later term can change a sum (m is beyond the Poisson mode). */
+static inline int lean_dead(const lacc *a, const double *acc, int n, double e)
+{
+    double d = e - a->E;
+    if (d < -SX_LEAN_DEAD_LOG) return 1;
+    if (d >= -55.0) return 0;
+    double mn = acc[0];
+    for (int k = 1; k < n; ++k) if (acc[k] < mn) mn = acc[k];
+    return mn > 0 && exp(d) <= SX_LEAN_DEAD_REL * mn;
+}
+
+/* out[k] = P_{o+k,o}(t) for the first nk of the n = kmax - o + 1 states. */
+static int unif_column_lean(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out, int nk)
+{
+    int n = kmax - o + 1, J = n - 1;
+    double Lam = lam(kmax, N), lt = Lam * t;
+    if (nk < 1 || nk > n || kmax >= SX_LEAN_MAX_STEPS || !(lt > 0) || !(lt < SX_LEAN_MAX_STEPS)) return 0;
+    int m0 = J;
+    if (!(m0 > lt)) m0 = (int)lt + 1;
+    ws_v(ws, nk);
+    double *cur = ws->v0, *nxt = ws->v1;
+    double *lkv = sx_malloc(sizeof(double) * 2 * (size_t)nk), *stay = lkv + nk;
+    for (int k = 0; k < nk; ++k) { lkv[k] = lam(o + k, N) / Lam; stay[k] = 1.0 - lkv[k]; cur[k] = 0; out[k] = 0; }
+    cur[0] = 1.0;
+    double L = 0, llt = log(lt), lf = 0, best0 = -INFINITY, best1 = -INFINITY;
+    lacc a = { 0, 0 };
+    int mu = -1, ok = 0;
+    for (int m = 0; m < SX_LEAN_MAX_STEPS; ++m) {
+        if (m > 0) lf += log((double)m);
+        double e = (m * llt - lt - lf) + L;       /* log_poisson's weight */
+        if (mu < 0) lacc_add(&a, out, nk, e, cur);
+        else if (lean_term_changes(&a, out, nk, e, cur)) break;
+        int blocked = lean_blocks(cur[0], e, &best0);
+        if (nk > 1 && lean_blocks(cur[nk - 1], e, &best1)) blocked = 1;
+        if (mu < 0 && m >= m0 && !blocked) mu = m;
+        if (m > lt && lean_dead(&a, out, nk, e)) { ok = 1; break; }
+        for (int k = 0; k < nk; ++k) nxt[k] = cur[k] * stay[k] + (k > 0 ? cur[k - 1] * lkv[k] : 0.0);
+        double *tmp = cur; cur = nxt; nxt = tmp;
+        if (nk == n) L += renorm(cur, n);
+        else {
+            double mx = 0;
+            for (int k = 0; k < nk; ++k) if (cur[k] > mx) mx = cur[k];
+            if (!(mx >= 1e-100 && mx <= 1.0)) break;   /* the full run may rescale here */
+        }
+    }
+    free(lkv);
+    if (!ok) return 0;
+    double f = a.init ? exp(a.E) : 0.0;
+    for (int k = 0; k < nk; ++k) out[k] *= f;
+    return 1;
+}
+
+/* out = v e^{Qt} over states 0..fmax.  The entries followed are states 1 and 2, where the mass
+ * arrives last.  State 0 is closed (nothing enters it: the rate out of state 1 is 0), so if it
+ * starts empty its sum stays 0 and it is left out of the test for dead terms. */
+static int unif_forward_lean(sx_unif_ws *ws, int fmax, double t, double N, const double *v, double *out)
+{
+    double Lam = lam(fmax, N), lt = Lam * t;
+    int n = fmax + 1, J = fmax;
+    if (fmax < 2 || fmax >= SX_LEAN_MAX_STEPS || !(lt > 0) || !(lt < SX_LEAN_MAX_STEPS)) return 0;
+    int m0 = J;
+    if (!(m0 > lt)) m0 = (int)lt + 1;
+    ws_v(ws, n);
+    double *cur = ws->v0, *nxt = ws->v1;
+    double *down = sx_malloc(sizeof(double) * 2 * (size_t)n), *stay = down + n;
+    for (int k = 0; k < n; ++k) { down[k] = lam(k, N) / Lam; stay[k] = 1.0 - down[k]; out[k] = 0; }
+    memcpy(cur, v, sizeof(double) * (size_t)n);
+    double L = renorm(cur, n), llt = log(lt), lf = 0, best1 = -INFINITY, best2 = -INFINITY;
+    lacc a = { 0, 0 };
+    int mu = -1, ok = 0, z = (v[0] == 0 && down[1] == 0) ? 1 : 0;
+    for (int m = 0; m < SX_LEAN_MAX_STEPS; ++m) {
+        if (m > 0) lf += log((double)m);
+        double e = (m * llt - lt - lf) + L;       /* log_poisson's weight */
+        if (mu < 0) lacc_add(&a, out, n, e, cur);
+        else if (lean_term_changes(&a, out, n, e, cur)) break;
+        int blocked = lean_blocks(cur[1], e, &best1);
+        if (lean_blocks(cur[2], e, &best2)) blocked = 1;
+        if (mu < 0 && m >= m0 && !blocked) mu = m;
+        if (m > lt && lean_dead(&a, out + z, n - z, e)) { ok = 1; break; }
+        for (int k = 0; k < fmax; ++k) nxt[k] = cur[k] * stay[k] + cur[k + 1] * down[k + 1];
+        nxt[fmax] = cur[fmax] * stay[fmax] + 0.0;
+        double *tmp = cur; cur = nxt; nxt = tmp;
+        L += renorm(cur, n);
+    }
+    free(down);
+    if (!ok) return 0;
+    double f = a.init ? exp(a.E) : 0.0;
+    for (int k = 0; k < n; ++k) out[k] *= f;
+    return 1;
+}
+
+static void unif_column_core(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out)
+{
+    if (!unif_column_lean(ws, kmax, o, t, N, out, kmax - o + 1)) unif_column_ref(ws, kmax, o, t, N, out);
+}
+
+void sx_unif_column_head(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out, int nk)
+{
+    int n = kmax - o + 1;
+    if (nk > n) nk = n;
+    if (nk <= 0) return;
+    if (nk == n) { sx_unif_column(ws, kmax, o, t, N, out); return; }
+    if (t > 0 && lam(kmax, N) * t <= SX_UNIF_MAX_LAMBDA_T && unif_column_lean(ws, kmax, o, t, N, out, nk)) return;
+    double *full = sx_malloc(sizeof(double) * (size_t)n);
+    sx_unif_column(ws, kmax, o, t, N, full);
+    memcpy(out, full, sizeof(double) * (size_t)nk);
+    free(full);
 }
 
 void sx_unif_column(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out)

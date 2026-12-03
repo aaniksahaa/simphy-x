@@ -41,6 +41,10 @@ void sx_unif_forward(sx_unif_ws *ws, int fmax, double t, double N, const double 
 /* out[k - o] = P_{k,o}(t) for k in [o..kmax]. */
 void sx_unif_column(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out);
 
+/* The first nk entries of sx_unif_column (the same values, bit for bit), without the work for
+ * the other states where that can be avoided. */
+void sx_unif_column_head(sx_unif_ws *ws, int kmax, int o, double t, double N, double *out, int nk);
+
 /* P_{i,o}(t) (single value). */
 double sx_prob_coal(sx_unif_ws *ws, int i, int o, double t, double N);
 
