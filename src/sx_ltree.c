@@ -608,9 +608,21 @@ void sx_sample_nlineages_cdf(sx_ltree *t, int node, int n_gleaves, int Ne, int v
 /* ======================= fast mode ======================= */
 #include "sx_unif.h"
 
+/* First and last index in [1, n] at which v is not zero (*lo > *hi if there is none).
+ * Returns 0 if an entry is negative, infinite or not a number. */
+static int nonzero_range(const double *v, int n, int *lo, int *hi)
+{
+    *lo = 1; *hi = 0;
+    for (int k = 1; k <= n; ++k) {
+        if (!(v[k] >= 0 && v[k] <= DBL_MAX)) return 0;
+        if (v[k] != 0) { if (*hi == 0) *lo = k; *hi = k; }
+    }
+    return 1;
+}
+
 int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
 {
-    int *max_nlin = NULL, i, j, k, fmax_nlin = 0, combfmax_nlin = 1, return_nlin = 0, nbranch_wlin = 0;
+    int *max_nlin = NULL, i, j, fmax_nlin = 0, combfmax_nlin = 1, return_nlin = 0, nbranch_wlin = 0;
     double bkp_prob = 0;
     int nch = t->n_child[node], kind = t->kind[node];
     if (nch != 0) {
@@ -631,15 +643,30 @@ int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, 
             int c0 = SX_CHILD(t, node, 0), c1 = nch > 1 ? SX_CHILD(t, node, 1) : -1;
             if (nch > 1 && max_nlin[1] == 1) { bkp_prob = t->o_probs[c1][1]; t->o_probs[c1][1] = 1; }
             switch (nbranch_wlin) {
-            case 2:
-                k = 0;
-                for (i = 2; i <= fmax_nlin; ++i)
-                    for (j = 1; j < i; ++j)
-                        if (j <= max_nlin[0] && (i - j) <= max_nlin[1]) {
-                            t->i_probs[node][i] += t->o_probs[c0][j] * t->o_probs[c1][i - j];
-                            ++k;
-                        }
+            case 2: {
+                /* i_probs[i] = sum of o_probs[c0][j] * o_probs[c1][i - j] over 1 <= j <= max_nlin[0],
+                 * 1 <= i - j <= max_nlin[1], added in increasing j. */
+                const double *p0 = t->o_probs[c0], *p1 = t->o_probs[c1];
+                double *ip = t->i_probs[node];
+                int lo0, hi0, lo1, hi1;
+                if (nonzero_range(p0, max_nlin[0], &lo0, &hi0) && nonzero_range(p1, max_nlin[1], &lo1, &hi1)) {
+                    /* Every entry is finite and >= 0, so a product with a factor outside its
+                     * nonzero range is exactly 0, and adding 0 leaves a sum that is >= 0 as it
+                     * is: such terms are left out.  The terms kept are added in the same order. */
+                    for (i = lo0 + lo1; i <= hi0 + hi1; ++i) {
+                        int jb = i - hi1 > lo0 ? i - hi1 : lo0, je = i - lo1 < hi0 ? i - lo1 : hi0;
+                        double sum = ip[i];
+                        for (j = jb; j <= je; ++j) sum += p0[j] * p1[i - j];
+                        ip[i] = sum;
+                    }
+                } else {
+                    for (i = 2; i <= fmax_nlin; ++i) {
+                        int jb = i - max_nlin[1] > 1 ? i - max_nlin[1] : 1, je = i - 1 < max_nlin[0] ? i - 1 : max_nlin[0];
+                        for (j = jb; j <= je; ++j) ip[i] += p0[j] * p1[i - j];
+                    }
+                }
                 break;
+            }
             case 1:
                 for (j = 0; j < nch; ++j)
                     if (max_nlin[j] != 0) {
