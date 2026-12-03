@@ -37,6 +37,7 @@ typedef struct fast_rep {
     int fixed_locus;
     sx_names *names;            /* fixed species tree names or NULL */
     int nl_trees, n_ldigits, n_gdigits;
+    int n_jobs;                 /* loci of this replicate that are simulated (all of them without -XL) */
     char dir[32];
     FILE *l_outfile, *d_outfile, *stat_outfile;   /* owned by the committer */
     sx_buf log; int log_flushed;                  /* species-level stdout text, printed before the first locus commit */
@@ -68,6 +69,7 @@ typedef struct {
     int max_inflight;
     sqlite3 *database;
     unsigned long long t_n_ltree;
+    char range_sfx[32];         /* ".first-last" with -XL, else empty: suffix of the files that hold one line per locus */
 } fast_ctx;
 
 static long mkdir_only(const char *name)
@@ -244,10 +246,10 @@ static void rep_open_files(fast_ctx *ctx, fast_rep *R)
 {
     sx_settings *s = ctx->s;
     char p[96];
-    snprintf(p, sizeof p, "%s/l_trees.trees", R->dir); R->l_outfile = open_w(p, "Error opening l_trees.tree file: ");
-    if (s->out_daughters) { snprintf(p, sizeof p, "%s/bounded_locus_subtrees.out", R->dir); R->d_outfile = open_w(p, "Error opening bounded_locus_subtrees.out file: "); }
+    snprintf(p, sizeof p, "%s/l_trees.trees%s", R->dir, ctx->range_sfx); R->l_outfile = open_w(p, "Error opening l_trees.tree file: ");
+    if (s->out_daughters) { snprintf(p, sizeof p, "%s/bounded_locus_subtrees.out%s", R->dir, ctx->range_sfx); R->d_outfile = open_w(p, "Error opening bounded_locus_subtrees.out file: "); }
     if (s->stats == 1) {
-        snprintf(p, sizeof p, "%s/stats.txt", R->dir); R->stat_outfile = open_w(p, "Error opening stats.txt:");
+        snprintf(p, sizeof p, "%s/stats.txt%s", R->dir, ctx->range_sfx); R->stat_outfile = open_w(p, "Error opening stats.txt:");
         fprintf(R->stat_outfile, "L_tree;N_losses;N_duplications;N_transfers;N_lt_totaltips;N_gt_presenttips;Mean_gt_height(cu);Mean_gt_height(ec);Mean_extra_lineages\n");
     }
 }
@@ -285,7 +287,7 @@ static void job_commit(fast_ctx *ctx, fast_job *j)
     if (s->stats == 1)
         fprintf(R->stat_outfile, "%.*d;%d;%d;%d;%d;%d;%Le;%Le;%Le\n", R->n_ldigits, j->locus, j->st.losses, j->st.dups, j->st.transfr, j->st.leaves, j->st.gleaves, sum_cu / s->ng_trees, sum_bl / s->ng_trees, ((long double)sum_extra) / s->ng_trees);
     R->committed++;
-    if (R->committed == R->nl_trees && s->verbosity >= 1 && s->verbosity <= 4) { printf("Done\n"); fflush(stdout); }
+    if (R->committed == R->n_jobs && s->verbosity >= 1 && s->verbosity <= 4) { printf("Done\n"); fflush(stdout); }
     sx_buf_free(&j->ltree_line); sx_buf_free(&j->daughters_line);
     free(j->alpha_g); free(j->n_extralin); free(j->height_cu); free(j->length_bl); free(j->height_bl);
     rep_release(R);
@@ -345,10 +347,11 @@ long sx_run_fast(sx_settings *s)
     if (chdir(out_name) != 0) { fprintf(stderr, "\n\t ERROR, The output folder %s, is not accesible\n", out_name); return SX_IO_ERROR; }
     char *out_copy = sx_malloc(strlen(out_name) + 1); strcpy(out_copy, out_name);
     char *base_out_name = basename(out_copy);
-    char *fname = sx_malloc(strlen(base_out_name) + 64);
+    char *fname = sx_malloc(strlen(base_out_name) + 96);
+    if (s->loci_first > 0) snprintf(ctx.range_sfx, sizeof ctx.range_sfx, ".%d-%d", s->loci_first, s->loci_last);
     if (s->db > 0) { sprintf(fname, "%s.db", base_out_name); sx_check(sx_db_init(&ctx.database, fname), NULL); }
     if (s->params > 0) { sprintf(fname, "%s.params", base_out_name); FILE *pf = open_w(fname, "Error opening .params file:"); sx_print_global_settings(pf, s); fclose(pf); }
-    if (s->command > 0) { sprintf(fname, "%s.command", base_out_name); FILE *cf = open_w(fname, "Error opening .command file:"); for (int i = 0; i < s->argc; ++i) fprintf(cf, "%s ", s->argv[i]);
+    if (s->command > 0) { sprintf(fname, "%s.command%s", base_out_name, ctx.range_sfx); FILE *cf = open_w(fname, "Error opening .command file:"); for (int i = 0; i < s->argc; ++i) fprintf(cf, "%s ", s->argv[i]);
         if (s->confile_text) {
             sprintf(fname, "%s.conf", base_out_name);
             FILE *co = open_w(fname, "Error opening output .conf file:");
@@ -439,8 +442,17 @@ long sx_run_fast(sx_settings *s)
         R->snap = sx_settings_snapshot(s);
         R->snap->min_lleaves = min_lleaves;
         rep_open_files(&ctx, R);
-        R->refs = R->nl_trees;
-        for (int curr_ltree = 1; curr_ltree <= R->nl_trees; ++curr_ltree) {
+        /* -XL: only the loci of the range are simulated.  Every locus has its own random stream and
+         * reads nothing another locus wrote, so the others are simply not started. */
+        int first = s->loci_first > 0 ? s->loci_first : 1, last = s->loci_first > 0 && s->loci_last < R->nl_trees ? s->loci_last : R->nl_trees;
+        R->n_jobs = last >= first ? last - first + 1 : 0;
+        R->refs = R->n_jobs;
+        if (R->n_jobs == 0) {       /* nothing to simulate in this replicate: only its species-level text */
+            commit_ready(&ctx, 0, 1);
+            if (R->log.len) fwrite(R->log.data, 1, R->log.len, stdout);
+            R->refs = 1; rep_release(R);
+        }
+        for (int curr_ltree = first; curr_ltree <= last; ++curr_ltree) {
             fast_job *j = sx_calloc(1, sizeof(*j));
             j->rep = R; j->locus = curr_ltree; j->ng = s->ng_trees;
             sx_buf_init(&j->ltree_line); sx_buf_init(&j->daughters_line);

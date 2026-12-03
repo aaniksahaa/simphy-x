@@ -152,12 +152,32 @@ All SimPhy 1.0.2 options keep their meaning and defaults; see `simphy-x -h` and 
 | `-XM fast` | Same model; an independent random stream per (replicate, locus); no arbitrary-precision arithmetic. Deterministic for a given seed, but not SimPhy's sample path. |
 | `-XT n` | Number of threads. The default is all available cores. Never changes the output. |
 | `-XR 1` | Compat mode only. Where SimPhy 1.0.2 aborts with "MPFR out of precision" (bounded subtrees with hundreds of lineages), continue with higher precision. Output up to that point is identical. |
+| `-XL a-b` | Fast mode only. Simulate only loci `a` to `b` (counted from 1) of every replicate. See [Simulating in pieces](#simulating-in-pieces). |
 | `-XV` | Print the version and exit. |
 
 Long forms `--mode`, `--threads`, `--version` and `--help` are also accepted. SimPhy's
 environment variables (`SIMPHY_MAXLEAVES`, `SIMPHY_MAXIT`, `SIMPHY_MAXNAME`,
 `SIMPHY_FLOATPREC`) keep their meaning. For large duplication rates, raise
 `SIMPHY_MAXLEAVES`.
+
+### Simulating in pieces
+
+In fast mode every (replicate, locus) pair has its own random stream, so a data set can be
+produced in pieces, on several machines or after an interruption, and still be exactly the
+data set of the one-command run:
+
+```bash
+simphy-x <command> -XM fast -o big -XL 1-250      # loci 1..250 of every replicate
+simphy-x <command> -XM fast -o big -XL 251-1000   # the rest, later or elsewhere
+```
+
+For the same command and seed, the files of each simulated locus (`g_trees*.trees`, `*.mapsl`,
+`*.maplg`), `s_tree.trees` and `<prefix>.params` are byte-identical to those of a run without
+`-XL`. The files that hold one line per locus are written per range, with the range as a
+suffix: `l_trees.trees.1-250`, `bounded_locus_subtrees.out.1-250`, `stats.txt.1-250` (each
+`stats.txt` piece starts with the header line) and `<prefix>.command.1-250`. Concatenating
+the pieces in locus order gives the file of the full run. `-XL` is refused in compat mode,
+where all loci share one random stream, and with the SQLite output (`-OD 1`).
 
 ### Which mode should I use?
 

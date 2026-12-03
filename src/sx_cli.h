@@ -21,6 +21,7 @@ typedef struct sx_settings {
     int mode;      /* SX_MODE_COMPAT / SX_MODE_FAST */
     int threads;   /* 0 = auto */
     int rescue;    /* compat: continue with adaptive precision where SimPhy aborts */
+    int loci_first, loci_last;   /* fast: -XL first-last, simulate only these loci of every replicate (0 = all) */
     int argc; char **argv;
 } sx_settings;
 

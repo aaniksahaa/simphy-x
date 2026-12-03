@@ -17,6 +17,9 @@
 #                  is NOT SimPhy's sample path but is statistically equivalent
 #
 #     -XT n        threads (default: all cores); never changes the output
+#     -XL a-b      fast only: simulate only loci a..b of every replicate; the gene tree
+#                  files are byte-identical to those of the full run (restart after an
+#                  interruption, or split a data set across machines)
 #     -XR 1        compat only: keep going with higher precision where SimPhy
 #                  1.0.2 aborts with "MPFR out of precision" (large bounded
 #                  subtrees); output identical up to that point

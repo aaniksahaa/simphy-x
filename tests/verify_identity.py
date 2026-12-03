@@ -17,6 +17,14 @@ must be the same; in compat mode stdout and the files written before the error m
 the same too (not the half-written database); in fast mode what is on disk at the moment
 of the error depends on thread timing in the reference as well, so it is not compared.
 
+Range cases check the option -XL first-last (fast mode: only these loci of every replicate).
+The reference runs the command without -XL; the candidate runs it once per range of a
+tiling of the loci, at varying thread counts, all into one output folder.  Every file of
+the full run must then be there with the same bytes (gene trees, species tree, mappings,
+.params); the files that hold one line per locus (l_trees.trees, bounded_locus_subtrees.out,
+stats.txt) must be the concatenation, in locus order, of the per-range files.  -XL must be
+refused in compat mode and with -OD 1.
+
 The script exits with a non-zero status and prints IDENTITY FAILURE if anything differs.
 
 Usage:
@@ -155,6 +163,83 @@ case("big", "fast.msc.n500000.s22", msc(500000, 4, 22), BIG, threads=[1, 8])
 case("big", "fast.msc.recipe.n500000", gdl(500000, 4, 9644, lb="0", ld="0"), BIG, threads=[8])
 
 
+# ---------------------------------------------------------------- locus ranges (-XL)
+RANGE_CASES = []   # (tier, name, env, args, tilings)
+
+
+def range_case(tier, name, args, tilings, env=None):
+    RANGE_CASES.append((tier, name, dict(env or {}), args.split(), tilings))
+
+
+def singles(n):
+    return [(k, k) for k in range(1, n + 1)]
+
+
+range_case("quick", "range.gdl.n300", gdl(300, 12, 3, "-on 1 -os 1 -om 1").replace("-rs 1", "-rs 2").replace("-v 0", "-v 1"),
+           [[(1, 12)], [(1, 5), (6, 6), (7, 40)], singles(12), [(7, 12), (1, 6)]], BIG)
+range_case("quick", "range.gdl.n2000", gdl(2000, 16, 9644), [[(1, 8), (9, 16)], [(1, 3), (4, 11), (12, 16)], [(16, 16), (1, 15)]], BIG)
+range_case("quick", "range.gdl.rg2_ind2", gdl(200, 9, 51, "-ol 1").replace("-rg 1", "-rg 2").replace("-si f:1", "-si f:2"), [[(1, 4), (5, 9)], [(1, 1), (2, 2), (3, 9)]], BIG)
+range_case("quick", "range.msc.n10000", msc(10000, 20, 22, "-om 1 -os 1"), [[(1, 10), (11, 20)], [(1, 1), (2, 19), (20, 20)]])
+range_case("quick", "range.hgt_gc.n50", "-XM fast " + HGT.format(l=20, k=1, s=29, n=50).replace("-od 1 ", ""), [[(1, 7), (8, 14), (15, 20)], [(1, 19), (20, 20)]], BIG)
+range_case("quick", "range.loci_sampled", "-XM fast -sb f:0.000001 -ld f:0 -lb f:0 -lt f:0 -rs 3 -rl u:5,12 -rg 2 -sp u:500000,1500000 -su ln:-17.27461,0.6931472 -sg f:1 -sl f:30 -st ln:16.2,1 -om 1 -v 1 -op 1 -on 1 -cs 42",
+           [[(1, 4), (5, 8), (9, 12)], [(1, 12)], [(1, 2), (3, 30)]])
+range_case("quick", "range.nexus_ltree", f"-XM fast -LR {INP}/locus.nex -rs 2 -sp f:10000 -su f:0.00001 -si f:2 -cs 9 -op 1 -v 1", [[(1, 1), (2, 3)], singles(3)])
+range_case("quick", "range.nexus_stree", f"-XM fast -SR {INP}/species.nex -rl f:6 -rg 1 -sp f:10000 -su f:0.00001 -si f:2 -lb f:0.00002 -ld f:0.00002 -lt f:0.00001 -cs 5 -om 1 -op 1 -v 1", [[(1, 2), (3, 6)], [(4, 6), (1, 3)]])
+range_case("full", "range.gdl.n20000", gdl(20000, 16, 9644), [[(1, 4), (5, 16)], [(1, 9), (10, 12), (13, 16)]], BIG)
+range_case("full", "range.msc.n100000", msc(100000, 8, 22), [[(1, 3), (4, 8)]], BIG)
+range_case("big", "range.gdl.n50000", gdl(50000, 16, 9644), [[(1, 8), (9, 16)], [(1, 2), (3, 13), (14, 16)]], BIG)
+range_case("big", "range.gdl.n100000", gdl(100000, 8, 9644), [[(1, 4), (5, 8)]], BIG)
+
+# -XL must be refused: (name, env, args)
+REFUSED = [
+    ("range.refused.compat", {}, msc(50, 4, 1).replace("-XM fast ", "") + " -XL 1-2"),
+    ("range.refused.db", {}, msc(50, 4, 1) + " -od 1 -XL 1-2"),
+    ("range.refused.empty", {}, msc(50, 4, 1) + " -XL 3-2"),
+    ("range.refused.zero", {}, msc(50, 4, 1) + " -XL 0-2"),
+    ("range.refused.text", {}, msc(50, 4, 1) + " -XL 1-2x"),
+]
+
+PER_LOCUS_LINES = ("l_trees.trees", "bounded_locus_subtrees.out", "stats.txt")
+
+
+def compare_ranges(ref_dir, new_dir, tiling):
+    """The pieces written for a tiling against the full run of the reference."""
+    diffs = []
+    ra, rb = os.path.join(ref_dir, "out"), os.path.join(new_dir, "out")
+    la, lb = listing(ra), listing(rb)
+    order = sorted(tiling)
+    sfx = [f".{a}-{b}" for a, b in order]
+    expected = set()
+    for f in la:
+        base = os.path.basename(f)
+        if base.endswith(".command"):
+            expected.update(f + x for x in sfx)
+        elif base in PER_LOCUS_LINES:
+            expected.update(f + x for x in sfx)
+            parts = []
+            for i, x in enumerate(sfx):
+                if not os.path.exists(os.path.join(rb, f + x)):
+                    diffs.append("missing " + f + x)
+                    break
+                d = open(os.path.join(rb, f + x), "rb").read()
+                if base == "stats.txt" and i > 0:
+                    d = d.split(b"\n", 1)[1]      # every piece repeats the header line
+                parts.append(d)
+            else:
+                if b"".join(parts) != open(os.path.join(ra, f), "rb").read():
+                    diffs.append(f + " (concatenated pieces)")
+        else:
+            expected.add(f)
+            if not os.path.exists(os.path.join(rb, f)):
+                diffs.append("missing " + f)
+            elif not filecmp.cmp(os.path.join(ra, f), os.path.join(rb, f), shallow=False):
+                diffs.append(f)
+    extra = sorted(set(lb) - expected)
+    if extra:
+        diffs.append("unexpected files: %s" % extra[:5])
+    return diffs, len(la)
+
+
 # ---------------------------------------------------------------- running and comparing
 def md5(path):
     h = hashlib.md5()
@@ -164,7 +249,7 @@ def md5(path):
     return h.hexdigest()
 
 
-def run(binary, args, env, cwd, threads):
+def run(binary, args, env, cwd, threads, log="stdout.txt"):
     """Run `binary` with argv[0] = simphy-x in cwd, output folder `out`.  Returns (rc, seconds, peak KB)."""
     e = dict(os.environ)
     for k in ("SIMPHY_X_FAST_COMPATPROBS", "SIMPHY_X_COMPAT_EXACTPROBS", "SIMPHY_X_DEBUG", "SIMPHY_X_PROBLOG", "SIMPHY_MAXLEAVES"):
@@ -172,7 +257,7 @@ def run(binary, args, env, cwd, threads):
     e.update(env)
     argv = ["simphy-x"] + args + ["-XT", str(threads), "-o", "out"]
     t0 = time.time()
-    with open(os.path.join(cwd, "stdout.txt"), "wb") as so, open(os.path.join(cwd, "stderr.txt"), "wb") as se:
+    with open(os.path.join(cwd, log), "wb") as so, open(os.path.join(cwd, "stderr.txt"), "ab") as se:
         p = subprocess.Popen(argv, executable=binary, cwd=cwd, env=e, stdout=so, stderr=se)
         _, status, ru = os.wait4(p.pid, 0)
         p.returncode = os.waitstatus_to_exitcode(status)
@@ -255,12 +340,18 @@ def main():
     ref, new, work = os.path.abspath(a.ref), os.path.abspath(a.new), os.path.abspath(a.work)
     default_threads = [int(x) for x in a.threads.split(",")]
     sel = [c for c in CASES if TIERS[c[0]] <= TIERS[a.tier] and (a.k is None or re.search(a.k, c[1]))]
+    rsel = [c for c in RANGE_CASES if TIERS[c[0]] <= TIERS[a.tier] and (a.k is None or re.search(a.k, c[1]))]
+    refused = [c for c in REFUSED if a.k is None or re.search(a.k, c[0])]
     if a.list:
         for tier, name, env, args, thr in sel:
             print(tier, name, " ".join(f"{k}={v}" for k, v in env.items()), " ".join(args), thr or default_threads)
+        for tier, name, env, args, tilings in rsel:
+            print(tier, name, " ".join(f"{k}={v}" for k, v in env.items()), " ".join(args), tilings)
+        for name, env, args in refused:
+            print("quick", name, args)
         return 0
     ref_md5 = md5(ref)
-    print(f"reference {ref} md5 {ref_md5}\ncandidate {new} md5 {md5(new)}\n{len(sel)} cases, tier {a.tier}", flush=True)
+    print(f"reference {ref} md5 {ref_md5}\ncandidate {new} md5 {md5(new)}\n{len(sel)} cases, {len(rsel)} range cases, tier {a.tier}", flush=True)
     os.makedirs(os.path.join(work, "ref"), exist_ok=True)
     n_ok = n_fail = n_runs = n_files = 0
     failed = []
@@ -299,7 +390,61 @@ def main():
         else:
             n_fail += 1
             failed.append(name)
-    print(f"\ncases identical: {n_ok}, different: {n_fail}; candidate runs: {n_runs}; files compared: {n_files}")
+    # ---- locus ranges
+    n_tilings = 0
+    for tier, name, env, args, tilings in rsel:
+        key = hashlib.sha1(repr((ref_md5, sorted(env.items()), args)).encode()).hexdigest()[:12]
+        rdir = os.path.join(work, "ref", f"{name}.{key}")
+        if not os.path.exists(os.path.join(rdir, "rc.txt")):
+            shutil.rmtree(rdir, ignore_errors=True)
+            os.makedirs(rdir)
+            rc, secs, kb = run(ref, args, env, rdir, a.ref_threads)
+            open(os.path.join(rdir, "rc.txt"), "w").write(f"{rc}\n")
+        ok = open(os.path.join(rdir, "rc.txt")).read().strip() == "0"
+        if not ok:
+            print(f"  DIFFERENT [{name}]: the reference run failed", flush=True)
+        notes = []
+        for ti, tiling in enumerate(tilings):
+            ndir = os.path.join(work, "new", f"{name}.tiling{ti}")
+            shutil.rmtree(ndir, ignore_errors=True)
+            os.makedirs(ndir)
+            t0 = time.time()
+            rcs = []
+            for pi, (first, last) in enumerate(tiling):
+                t = default_threads[(ti + pi) % len(default_threads)]
+                rc, secs, kb = run(new, args + ["-XL", f"{first}-{last}"], env, ndir, t, log=f"stdout.{first}-{last}.txt")
+                rcs.append(rc)
+                n_runs += 1
+            diffs, nf = compare_ranges(rdir, ndir, tiling) if not any(rcs) else (["exit codes %s" % rcs], 0)
+            n_files += nf
+            n_tilings += 1
+            notes.append(f"{len(tiling)} ranges {time.time() - t0:.1f}s")
+            if diffs:
+                ok = False
+                print(f"  DIFFERENT [{name} tiling {tiling}]: {diffs[:8]}  (kept: {ndir})", flush=True)
+            elif not a.keep:
+                shutil.rmtree(ndir, ignore_errors=True)
+        print(f"[{'ok' if ok else 'FAIL'}] {name}  {'; '.join(notes)}", flush=True)
+        if ok:
+            n_ok += 1
+        else:
+            n_fail += 1
+            failed.append(name)
+    for name, env, args in refused:
+        ndir = os.path.join(work, "new", name)
+        shutil.rmtree(ndir, ignore_errors=True)
+        os.makedirs(ndir)
+        rc, secs, kb = run(new, args.split(), env, ndir, 2)
+        n_runs += 1
+        ok = rc != 0 and not os.path.isdir(os.path.join(ndir, "out"))
+        print(f"[{'ok' if ok else 'FAIL'}] {name}  rc={rc}", flush=True)
+        if ok:
+            n_ok += 1
+            shutil.rmtree(ndir, ignore_errors=True)
+        else:
+            n_fail += 1
+            failed.append(name)
+    print(f"\ncases identical: {n_ok}, different: {n_fail}; candidate runs: {n_runs}; files compared: {n_files}; tilings: {n_tilings}")
     if n_fail:
         print("IDENTITY FAILURE: " + " ".join(failed))
         return 1

@@ -31,6 +31,7 @@ New options:
 | `-XM fast` | same model and distributions; independent random stream per (replicate, locus); no arbitrary-precision arithmetic in the common path; fully parallel |
 | `-XT n` | number of threads (default: all cores). Output never depends on `n` |
 | `-XR 1` | compat only: where SimPhy 1.0.2 aborts with "MPFR out of precision" (bounded subtrees with several hundred lineages), retry with doubled precision instead. Output is identical up to that locus and deterministic afterwards, but no longer comparable to SimPhy, which has no output there. A note is printed on stderr when it triggers |
+| `-XL a-b` | fast only: simulate only loci `a`..`b` (from 1) of every replicate. The per-locus files (`g_trees*.trees`, mappings), `s_tree.trees` and `.params` are byte-identical to those of the run without `-XL`; the files with one line per locus are written with the range as a suffix (`l_trees.trees.a-b`, `bounded_locus_subtrees.out.a-b`, `stats.txt.a-b`, `<prefix>.command.a-b`) and concatenate, in locus order, to the full file. Refused in compat mode and with `-OD 1` |
 | `-XV`, `--version` | print the version |
 
 Long forms `--mode`, `--threads`, `--help` are also accepted.
