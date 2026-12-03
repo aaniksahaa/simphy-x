@@ -28,6 +28,7 @@ typedef struct sx_ltree {
     int *index, *sp_index, *kind, *paralog, *n_child, *n_lin, *n_ilin, *n_olin, *fmax_nlin, *Ne_b, *anc, *lat, *conts, *child;
     double *n_gen, *time, *gen_length, *mu_mult, *gtime_mult;
     double **i_probs, **i_combprobs, **o_probs;
+    int *ip_len, *op_len;            /* entries stored in i_probs[n] and o_probs[n]; an entry beyond them is zero */
     sx_stree *species_tree;
 } sx_ltree;
 

@@ -190,13 +190,14 @@ static void ltree_init_node(sx_ltree *t, int i)
     for (int j = 0; j < t->max_children; ++j) SX_CHILD(t, i, j) = -1;
     t->n_gen[i] = 0; t->time[i] = 0; t->gen_length[i] = 0; t->mu_mult[i] = 1; t->gtime_mult[i] = 1;
     t->i_probs[i] = NULL; t->i_combprobs[i] = NULL; t->o_probs[i] = NULL;
+    t->ip_len[i] = 0; t->op_len[i] = 0;
 }
 static void ltree_alloc(sx_ltree *t, int cap)
 {
     t->cap = cap;
 #define A(f) t->f = sx_calloc((size_t)cap, sizeof(*t->f))
     A(index); A(sp_index); A(kind); A(paralog); A(n_child); A(n_lin); A(n_ilin); A(n_olin); A(fmax_nlin); A(Ne_b); A(anc); A(lat); A(conts);
-    A(n_gen); A(time); A(gen_length); A(mu_mult); A(gtime_mult); A(i_probs); A(i_combprobs); A(o_probs);
+    A(n_gen); A(time); A(gen_length); A(mu_mult); A(gtime_mult); A(i_probs); A(i_combprobs); A(o_probs); A(ip_len); A(op_len);
 #undef A
     t->child = sx_calloc((size_t)cap * (size_t)t->max_children, sizeof(int));
 }
@@ -216,7 +217,7 @@ static void ltree_grow(sx_ltree *t, int need)
     int nc = t->cap * 2; if (nc < need) nc = need;
 #define R(f) t->f = sx_realloc(t->f, sizeof(*t->f) * (size_t)nc)
     R(index); R(sp_index); R(kind); R(paralog); R(n_child); R(n_lin); R(n_ilin); R(n_olin); R(fmax_nlin); R(Ne_b); R(anc); R(lat); R(conts);
-    R(n_gen); R(time); R(gen_length); R(mu_mult); R(gtime_mult); R(i_probs); R(i_combprobs); R(o_probs);
+    R(n_gen); R(time); R(gen_length); R(mu_mult); R(gtime_mult); R(i_probs); R(i_combprobs); R(o_probs); R(ip_len); R(op_len);
 #undef R
     t->child = sx_realloc(t->child, sizeof(int) * (size_t)nc * (size_t)t->max_children);
     t->cap = nc;
@@ -233,6 +234,7 @@ void sx_ltree_free_probs(sx_ltree *t)
     for (int i = 0; i < t->n_nodes; ++i) {
         free(t->i_probs[i]); free(t->i_combprobs[i]); free(t->o_probs[i]);
         t->i_probs[i] = t->i_combprobs[i] = t->o_probs[i] = NULL;
+        t->ip_len[i] = t->op_len[i] = 0;
     }
 }
 void sx_ltree_free(sx_ltree *t)
@@ -242,7 +244,7 @@ void sx_ltree_free(sx_ltree *t)
     free(t->index); free(t->sp_index); free(t->kind); free(t->paralog); free(t->n_child); free(t->n_lin); free(t->n_ilin); free(t->n_olin);
     free(t->fmax_nlin); free(t->Ne_b); free(t->anc); free(t->lat); free(t->conts); free(t->child);
     free(t->n_gen); free(t->time); free(t->gen_length); free(t->mu_mult); free(t->gtime_mult);
-    free(t->i_probs); free(t->i_combprobs); free(t->o_probs);
+    free(t->i_probs); free(t->i_combprobs); free(t->o_probs); free(t->ip_len); free(t->op_len);
     free(t);
 }
 
@@ -267,6 +269,7 @@ void sx_ltree_collapse(sx_ltree *t, int new_nnodes, int new_nleaves, int post_or
     permute_dbl(&t->n_gen, order, n, cap); permute_dbl(&t->time, order, n, cap); permute_dbl(&t->gen_length, order, n, cap);
     permute_dbl(&t->mu_mult, order, n, cap); permute_dbl(&t->gtime_mult, order, n, cap);
     permute_ptr(&t->i_probs, order, n, cap); permute_ptr(&t->i_combprobs, order, n, cap); permute_ptr(&t->o_probs, order, n, cap);
+    permute_int(&t->ip_len, order, n, cap); permute_int(&t->op_len, order, n, cap);
     t->index = sx_realloc(t->index, sizeof(int) * (size_t)cap);
     t->cap = cap;
     for (int k = 0; k < n; ++k) t->index[k] = k;

@@ -459,6 +459,7 @@ int sx_calc_probs_nlineages(sx_ltree *t, int node, int Ne, int in_subtree, int v
             t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
             t->i_combprobs[node] = sx_calloc((size_t)(combfmax_nlin > 0 ? combfmax_nlin : 1), sizeof(double));
             t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
+            t->ip_len[node] = t->op_len[node] = fmax_nlin + 1;
             int c0 = SX_CHILD(t, node, 0), c1 = nch > 1 ? SX_CHILD(t, node, 1) : -1;
             if (nch > 1 && max_nlin[1] == 1) { bkp_prob = t->o_probs[c1][1]; t->o_probs[c1][1] = 1; }
             switch (nbranch_wlin) {
@@ -497,6 +498,7 @@ int sx_calc_probs_nlineages(sx_ltree *t, int node, int Ne, int in_subtree, int v
         free(t->i_probs[node]); free(t->o_probs[node]);
         t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
         t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
+        t->ip_len[node] = t->op_len[node] = fmax_nlin + 1;
         t->i_probs[node][fmax_nlin] = 1;
     }
     return_nlin = fmax_nlin;
@@ -608,6 +610,14 @@ void sx_sample_nlineages_cdf(sx_ltree *t, int node, int n_gleaves, int Ne, int v
 /* ======================= fast mode ======================= */
 #include "sx_unif.h"
 
+/* Storage of the lineage-count vectors in fast mode.  The states a branch can really hold are far
+ * fewer than the gene leaves below it: the transport through a branch sets the high states to
+ * exactly zero (SX_ADAPT_TRUNC in sx_unif.c).  i_probs[n] and o_probs[n] therefore hold only
+ * ip_len[n] and op_len[n] entries (at least 2); every entry beyond them is exactly zero.  A node
+ * outside a bounded subtree has no vectors: nothing reads them. */
+static double *prob_alloc(int len) { return sx_calloc((size_t)(len > 2 ? len : 2), sizeof(double)); }
+static inline double prob_at(const double *v, int len, int k) { return k < len ? v[k] : 0.0; }
+
 /* First and last index in [1, n] at which v is not zero (*lo > *hi if there is none).
  * Returns 0 if an entry is negative, infinite or not a number. */
 static int nonzero_range(const double *v, int n, int *lo, int *hi)
@@ -622,9 +632,10 @@ static int nonzero_range(const double *v, int n, int *lo, int *hi)
 
 int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, sx_unif_ws *ws)
 {
-    int *max_nlin = NULL, i, j, fmax_nlin = 0, combfmax_nlin = 1, return_nlin = 0, nbranch_wlin = 0;
+    int *max_nlin = NULL, i, j, fmax_nlin = 0, return_nlin = 0, nbranch_wlin = 0;
     double bkp_prob = 0;
     int nch = t->n_child[node], kind = t->kind[node];
+    int ilen = 1;   /* i_probs[node][k] is zero for every k >= ilen */
     if (nch != 0) {
         max_nlin = sx_calloc((size_t)nch, sizeof(int));
         for (i = 0; i < nch; ++i) {
@@ -632,37 +643,41 @@ int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, 
             if (i == 1 && (kind == DUP || kind == TRFR || kind == GC)) max_nlin[i] = sx_calc_probs_nlineages_fast(t, c, Ne, 1, ws);
             else max_nlin[i] = sx_calc_probs_nlineages_fast(t, c, Ne, in_subtree, ws);
             fmax_nlin += max_nlin[i];
-            combfmax_nlin *= max_nlin[i];
             if (max_nlin[i] != 0) ++nbranch_wlin;
         }
         if (in_subtree == 1) {
             free(t->i_probs[node]); free(t->i_combprobs[node]); free(t->o_probs[node]);
-            t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
+            t->i_probs[node] = NULL; t->o_probs[node] = NULL;
             t->i_combprobs[node] = NULL;   /* split probabilities are recomputed at sampling time */
-            t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
             int c0 = SX_CHILD(t, node, 0), c1 = nch > 1 ? SX_CHILD(t, node, 1) : -1;
             if (nch > 1 && max_nlin[1] == 1) { bkp_prob = t->o_probs[c1][1]; t->o_probs[c1][1] = 1; }
+            ilen = fmax_nlin + 1;
             switch (nbranch_wlin) {
             case 2: {
                 /* i_probs[i] = sum of o_probs[c0][j] * o_probs[c1][i - j] over 1 <= j <= max_nlin[0],
                  * 1 <= i - j <= max_nlin[1], added in increasing j. */
                 const double *p0 = t->o_probs[c0], *p1 = t->o_probs[c1];
-                double *ip = t->i_probs[node];
+                int len0 = t->op_len[c0], len1 = t->op_len[c1];
+                int n0 = max_nlin[0] < len0 - 1 ? max_nlin[0] : len0 - 1, n1 = max_nlin[1] < len1 - 1 ? max_nlin[1] : len1 - 1;
                 int lo0, hi0, lo1, hi1;
-                if (nonzero_range(p0, max_nlin[0], &lo0, &hi0) && nonzero_range(p1, max_nlin[1], &lo1, &hi1)) {
+                double *ip;
+                if (nonzero_range(p0, n0, &lo0, &hi0) && nonzero_range(p1, n1, &lo1, &hi1)) {
                     /* Every entry is finite and >= 0, so a product with a factor outside its
                      * nonzero range is exactly 0, and adding 0 leaves a sum that is >= 0 as it
                      * is: such terms are left out.  The terms kept are added in the same order. */
+                    ilen = hi0 + hi1 + 1;
+                    ip = t->i_probs[node] = prob_alloc(ilen);
                     for (i = lo0 + lo1; i <= hi0 + hi1; ++i) {
                         int jb = i - hi1 > lo0 ? i - hi1 : lo0, je = i - lo1 < hi0 ? i - lo1 : hi0;
-                        double sum = ip[i];
+                        double sum = 0;
                         for (j = jb; j <= je; ++j) sum += p0[j] * p1[i - j];
                         ip[i] = sum;
                     }
                 } else {
+                    ip = t->i_probs[node] = prob_alloc(ilen);
                     for (i = 2; i <= fmax_nlin; ++i) {
                         int jb = i - max_nlin[1] > 1 ? i - max_nlin[1] : 1, je = i - 1 < max_nlin[0] ? i - 1 : max_nlin[0];
-                        for (j = jb; j <= je; ++j) ip[i] += p0[j] * p1[i - j];
+                        for (j = jb; j <= je; ++j) ip[i] += prob_at(p0, len0, j) * prob_at(p1, len1, i - j);
                     }
                 }
                 break;
@@ -671,34 +686,52 @@ int sx_calc_probs_nlineages_fast(sx_ltree *t, int node, int Ne, int in_subtree, 
                 for (j = 0; j < nch; ++j)
                     if (max_nlin[j] != 0) {
                         int cj = SX_CHILD(t, node, j);
-                        for (i = 1; i <= fmax_nlin; ++i) t->i_probs[node][i] = t->o_probs[cj][i];
+                        if (t->op_len[cj] < ilen) ilen = t->op_len[cj];
+                        t->i_probs[node] = prob_alloc(ilen);
+                        for (i = 1; i < ilen; ++i) t->i_probs[node][i] = t->o_probs[cj][i];
                         break;
                     }
                 break;
             case 0:
-                fmax_nlin = 0; t->i_probs[node][0] = 1; t->o_probs[node][0] = 1;
+                fmax_nlin = 0; ilen = 1;
+                t->i_probs[node] = prob_alloc(ilen);
+                t->i_probs[node][0] = 1;
                 break;
             default:
                 sx_check(SX_UNEXPECTED_VALUE, "Not implemented yet\n");
             }
+            if (t->i_probs[node] == NULL) t->i_probs[node] = prob_alloc(ilen);
         }
     } else {
         fmax_nlin = t->n_ilin[node];
         free(t->i_probs[node]); free(t->o_probs[node]);
-        t->i_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
-        t->o_probs[node] = sx_calloc((size_t)fmax_nlin + 1, sizeof(double));
-        t->i_probs[node][fmax_nlin] = 1;
+        t->i_probs[node] = NULL; t->o_probs[node] = NULL;
+        t->ip_len[node] = 0; t->op_len[node] = 0;
+        if (in_subtree == 1) {
+            ilen = fmax_nlin + 1;
+            t->i_probs[node] = prob_alloc(ilen);
+            t->i_probs[node][fmax_nlin] = 1;
+        }
     }
     return_nlin = fmax_nlin;
     if (in_subtree == 1) {
         int anc = t->anc[node];
+        int olen = ilen;
+        t->o_probs[node] = prob_alloc(olen);
         if (anc == -1 || fmax_nlin == 0) { t->n_olin[node] = 0; t->o_probs[node][0] = 1; return_nlin = 0; }
         else if (fmax_nlin == 1) { t->n_olin[node] = 1; t->o_probs[node][1] = 1; }
         else {
-            /* o_probs = i_probs transported through the branch */
-            sx_unif_forward(ws, fmax_nlin, t->gen_length[node], (double)(t->Ne_b[node] == 0 ? Ne : t->Ne_b[node]), t->i_probs[node], t->o_probs[node]);
+            /* o_probs = i_probs transported through the branch.  States from ilen up hold no mass and
+             * the chain only moves down, so the transport over the states below ilen does the same
+             * operations on the same values as the transport over all fmax_nlin + 1 states: the
+             * first thing sx_unif_forward does is to drop the empty high states. */
+            sx_unif_forward(ws, ilen - 1, t->gen_length[node], (double)(t->Ne_b[node] == 0 ? Ne : t->Ne_b[node]), t->i_probs[node], t->o_probs[node]);
+            while (olen > 2 && t->o_probs[node][olen - 1] == 0) --olen;
+            if (olen < ilen) t->o_probs[node] = sx_realloc(t->o_probs[node], sizeof(double) * (size_t)olen);
             if (anc != -1 && ((t->kind[anc] == DUP || t->kind[anc] == TRFR || t->kind[anc] == GC) && SX_CHILD(t, anc, 1) == node)) { t->n_olin[node] = 1; return_nlin = 1; }
         }
+        t->ip_len[node] = ilen > 2 ? ilen : 2;
+        t->op_len[node] = olen > 2 ? olen : 2;
         if (nch > 0 && max_nlin[1] == 1) t->o_probs[SX_CHILD(t, node, 1)][1] = bkp_prob;
     }
     free(max_nlin);
@@ -726,27 +759,31 @@ void sx_sample_nlineages_fast(sx_ltree *t, int node, int Ne, gsl_rng *seed, sx_u
         double Nn = (double)(t->Ne_b[node] != 0 ? t->Ne_b[node] : Ne);
         double LT = (double)ktmax * (double)(ktmax - 1) / (2.0 * Nn) * t->gen_length[node];
         double tot = 0;
+        /* i_probs[node][o + k] is zero from k = nk on, and with it the weight of o + k: those
+         * weights add nothing to tot and are never selected, so they are not formed. */
+        int nk = t->ip_len[node] - o < n ? t->ip_len[node] - o : n;
+        if (nk < 0) nk = 0;
         if (LT <= SX_UNIF_MAX_LAMBDA_T) {
             sx_unif_column(ws, ktmax, o, t->gen_length[node], Nn, col);
-            for (int k = 0; k < n; ++k) { col[k] *= t->i_probs[node][o + k]; tot += col[k]; }
+            for (int k = 0; k < nk; ++k) { col[k] *= t->i_probs[node][o + k]; tot += col[k]; }
         } else {
             /* many expected events: posterior weights decay super-exponentially in kt;
              * evaluate the Tavaré series in increasing kt and stop once negligible */
             double mx = 0; int small_run = 0;
-            for (int k = 0; k < n; ++k) {
+            for (int k = 0; k < nk; ++k) {
                 double ip = t->i_probs[node][o + k];
                 double neglig = (mx > 0 && ip > 0) ? 1e-22 * mx / ip : 0.0;
                 double w = ip > 0 ? sx_tavare_prob_bounded(ws, o + k, o, t->gen_length[node], Nn, neglig) * ip : 0.0;
                 col[k] = w; tot += w;
                 if (w > mx) mx = w;
-                if (mx > 0 && w < 1e-18 * mx) { if (++small_run >= 4) { for (int kk = k + 1; kk < n; ++kk) col[kk] = 0; break; } }
+                if (mx > 0 && w < 1e-18 * mx) { if (++small_run >= 4) { nk = k + 1; break; } }
                 else small_run = 0;
             }
         }
         kt = ktmax;
         if (tot > 0) {
             double acc = 0, target = u * tot;
-            for (int k = 0; k < n; ++k) { acc += col[k]; if (acc >= target) { kt = o + k; break; } }
+            for (int k = 0; k < nk; ++k) { acc += col[k]; if (acc >= target) { kt = o + k; break; } }
         }
         free(col);
     } else if (o == ktmax) kt = ktmax;
@@ -763,7 +800,7 @@ void sx_sample_nlineages_fast(sx_ltree *t, int node, int Ne, gsl_rng *seed, sx_u
             if (j <= t->fmax_nlin[c0] && (kt - j) <= t->fmax_nlin[c1]) { map0[prob_combs] = j; ++prob_combs; }
         /* the split weights are the products o_probs[c0][j] * o_probs[c1][kt-j] (same values and order as i_combprobs) */
         double *cw = sx_malloc(sizeof(double) * (size_t)(prob_combs > 0 ? prob_combs : 1));
-        for (int q = 0; q < prob_combs; ++q) cw[q] = t->o_probs[c0][map0[q]] * t->o_probs[c1][kt - map0[q]];
+        for (int q = 0; q < prob_combs; ++q) cw[q] = prob_at(t->o_probs[c0], t->op_len[c0], map0[q]) * prob_at(t->o_probs[c1], t->op_len[c1], kt - map0[q]);
         int wn0 = map0[sx_sample_ndoubles((size_t)prob_combs, cw, seed)];
         free(cw);
         t->n_olin[c0] = wn0; t->n_olin[c1] = kt - wn0;
