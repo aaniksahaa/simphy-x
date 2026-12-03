@@ -235,6 +235,7 @@ static void fast_worker(void *vp)
     tl_ws->n_bridge = tl_ws->n_bridge_fallback = tl_ws->n_forward_tavare = tl_ws->n_mpfr = 0;
     pthread_mutex_unlock(&stat_mu);
 
+    sx_buf_shrink(&j->ltree_line); sx_buf_shrink(&j->daughters_line); sx_buf_shrink(&j->log);
     pthread_mutex_lock(&ctx->mu);
     j->done = 1;
     pthread_cond_broadcast(&ctx->cv);
@@ -294,10 +295,14 @@ static void job_commit(fast_ctx *ctx, fast_job *j)
     free(j);
 }
 
+/* Commits the finished loci at the head of the queue, in order, and returns once fewer than
+ * block_until_below loci are submitted and not yet committed (flush_all: none).  The calling
+ * thread only commits and waits: all loci run on the pool, so a long locus never keeps the
+ * others from being committed or new ones from being handed out. */
 static void commit_ready(fast_ctx *ctx, int block_until_below, int flush_all)
 {
+    pthread_mutex_lock(&ctx->mu);
     for (;;) {
-        pthread_mutex_lock(&ctx->mu);
         while (ctx->head < ctx->np && ctx->pending[ctx->head]->done) {
             fast_job *j = ctx->pending[ctx->head++];
             pthread_mutex_unlock(&ctx->mu);
@@ -306,14 +311,10 @@ static void commit_ready(fast_ctx *ctx, int block_until_below, int flush_all)
         }
         if (ctx->head == ctx->np) { ctx->head = ctx->np = 0; }
         int inflight = ctx->np - ctx->head;
-        int need_wait = flush_all ? inflight > 0 : inflight >= block_until_below;
-        pthread_mutex_unlock(&ctx->mu);
-        if (!need_wait) break;
-        if (ctx->pool && sx_tpool_help(ctx->pool)) continue;
-        pthread_mutex_lock(&ctx->mu);
-        if (ctx->head < ctx->np && !ctx->pending[ctx->head]->done) pthread_cond_wait(&ctx->cv, &ctx->mu);
-        pthread_mutex_unlock(&ctx->mu);
+        if (flush_all ? inflight == 0 : inflight < block_until_below) break;
+        pthread_cond_wait(&ctx->cv, &ctx->mu);   /* the oldest locus is still running */
     }
+    pthread_mutex_unlock(&ctx->mu);
 }
 
 static void job_submit(fast_ctx *ctx, fast_job *j)
@@ -335,8 +336,11 @@ long sx_run_fast(sx_settings *s)
     ctx.s = s;
     pthread_mutex_init(&ctx.mu, NULL); pthread_cond_init(&ctx.cv, NULL);
     int nthreads = s->threads > 0 ? s->threads : sx_hardware_threads();
-    ctx.pool = nthreads > 1 ? sx_tpool_new(nthreads - 1) : NULL;
-    ctx.max_inflight = 4 * nthreads + 8;
+    ctx.pool = nthreads > 1 ? sx_tpool_new(nthreads) : NULL;
+    /* Loci are committed in order, so the finished ones wait for the oldest one still running.
+     * The window bounds what they hold meanwhile (their l_trees.trees lines); it is wide enough
+     * to keep every thread busy while one locus takes many times longer than the others. */
+    ctx.max_inflight = 16 * nthreads + 8;
     char *out_name = s->out_name;
     if (out_name == NULL) { out_name = s->out_name = sx_malloc(sizeof("SimPhy_outfiles")); strcpy(out_name, "SimPhy_outfiles"); }
     if (verbosity) sx_print_global_settings(stdout, s);

@@ -94,6 +94,7 @@ long sx_count_intdigits(long val, int sign)
 void sx_buf_init(sx_buf *b) { b->data = NULL; b->len = b->cap = 0; }
 void sx_buf_free(sx_buf *b) { free(b->data); b->data = NULL; b->len = b->cap = 0; }
 void sx_buf_clear(sx_buf *b) { b->len = 0; }
+void sx_buf_shrink(sx_buf *b) { if (b->data && b->cap > b->len + 1) { b->data = sx_realloc(b->data, b->len + 1); b->cap = b->len + 1; } }
 void sx_buf_reserve(sx_buf *b, size_t extra)
 {
     if (b->len + extra + 1 > b->cap) {
