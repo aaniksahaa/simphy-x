@@ -134,6 +134,50 @@ void sx_buf_printf(sx_buf *b, const char *fmt, ...)
     }
     b->len += (size_t)n;
 }
+void sx_buf_put_int(sx_buf *b, int v)
+{
+    char t[16]; int n = 0;
+    unsigned u = v < 0 ? 0u - (unsigned)v : (unsigned)v;
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    sx_buf_reserve(b, (size_t)n + 1);
+    if (v < 0) b->data[b->len++] = '-';
+    while (n) b->data[b->len++] = t[--n];
+    b->data[b->len] = 0;
+}
+
+/* printf("%.8f") writes the exact value of the double rounded to 8 decimals, ties to even.  For
+ * |x| < 2^53 that rounding is done here in integers: x = m * 2^-s with m < 2^53, so
+ * x * 10^8 = m * 10^8 / 2^s with m * 10^8 < 2^80, and the quotient is rounded on the exact
+ * remainder.  Most of the time of writing a tree went into printf's general conversion.
+ * tests/f8_test.c compares the two on every kind of value. */
+void sx_buf_put_f8(sx_buf *b, double x)
+{
+    double a = fabs(x);
+    if (!(a < 9007199254740992.0)) { sx_buf_printf(b, "%.8f", x); return; }   /* 2^53 and above, infinities, NaN */
+    int e;
+    double fr = frexp(a, &e);                       /* a = fr * 2^e with fr in [0.5, 1), or a = 0 */
+    uint64_t m = (uint64_t)ldexp(fr, 53);           /* a = m * 2^(e - 53) */
+    int s = 53 - e;                                 /* >= 0 because a < 2^53 */
+    unsigned __int128 p = (unsigned __int128)m * 100000000u, q;
+    if (s == 0) q = p;
+    else if (s > 100) q = 0;                        /* p < 2^80 is below half of 2^s */
+    else {
+        unsigned __int128 half = (unsigned __int128)1 << (s - 1), rem = p & ((half << 1) - 1);
+        q = p >> s;
+        if (rem > half || (rem == half && (q & 1))) ++q;
+    }
+    uint64_t ip = (uint64_t)(q / 100000000u), fp = (uint64_t)(q % 100000000u);
+    char t[24]; int n = 0;
+    do { t[n++] = (char)('0' + ip % 10); ip /= 10; } while (ip);
+    sx_buf_reserve(b, (size_t)n + 11);
+    if (signbit(x)) b->data[b->len++] = '-';
+    while (n) b->data[b->len++] = t[--n];
+    b->data[b->len++] = '.';
+    for (int i = 7; i >= 0; --i) { b->data[b->len + (size_t)i] = (char)('0' + fp % 10); fp /= 10; }
+    b->len += 8;
+    b->data[b->len] = 0;
+}
+
 int sx_buf_write_file(const sx_buf *b, const char *path)
 {
     FILE *f = fopen(path, "w");

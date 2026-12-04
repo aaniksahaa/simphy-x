@@ -67,6 +67,8 @@ void sx_buf_reserve(sx_buf *b, size_t extra);
 void sx_buf_putc(sx_buf *b, char c);
 void sx_buf_puts(sx_buf *b, const char *s);
 void sx_buf_printf(sx_buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void sx_buf_put_int(sx_buf *b, int v);                     /* the characters of printf("%d") */
+void sx_buf_put_f8(sx_buf *b, double x);                   /* the characters of printf("%.8f") */
 void sx_buf_clear(sx_buf *b);
 void sx_buf_shrink(sx_buf *b);                             /* gives the unused capacity back */
 int sx_buf_write_file(const sx_buf *b, const char *path); /* creates/truncates */

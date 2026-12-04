@@ -3,6 +3,16 @@
 
 static inline const char *nm(const sx_names *names, int idx) { return names->names[idx]; }
 
+/* ":<branch length>" as printf(":%.8lf") writes it */
+static inline void put_len(sx_buf *b, double len) { sx_buf_putc(b, ':'); sx_buf_put_f8(b, len); }
+/* ")<label>:<branch length>" or "):<branch length>" */
+static inline void put_close(sx_buf *b, int labelled, int label, double len)
+{
+    sx_buf_putc(b, ')');
+    if (labelled) sx_buf_put_int(b, label);
+    put_len(b, len);
+}
+
 /* Generic iterative Newick emission. leaf(b,node) prints a leaf; inode(b,node)
  * prints the closing of an internal node (excluding the root's ");\n"). */
 typedef struct {
@@ -47,15 +57,15 @@ static void s_leaf(wctx *cx, int p)
 {
     const sx_stree *t = cx->tree;
     double len = cx->time_units ? t->gen_length[p] * t->gtime_mult[p] * t->gen_time : t->gen_length[p];
-    if (cx->names == NULL) sx_buf_printf(cx->b, "%d:%.8lf", t->sp_index[p], len);
-    else sx_buf_printf(cx->b, "%s:%.8lf", nm(cx->names, t->sp_index[p]), len);
+    if (cx->names == NULL) sx_buf_put_int(cx->b, t->sp_index[p]);
+    else sx_buf_puts(cx->b, nm(cx->names, t->sp_index[p]));
+    put_len(cx->b, len);
 }
 static void s_close(wctx *cx, int p)
 {
     const sx_stree *t = cx->tree;
     double len = cx->time_units ? t->gen_length[p] * t->gtime_mult[p] * t->gen_time : t->gen_length[p];
-    if (cx->int_labels) sx_buf_printf(cx->b, ")%d:%.8lf", t->index[p], len);
-    else sx_buf_printf(cx->b, "):%.8lf", len);
+    put_close(cx->b, cx->int_labels, t->index[p], len);
 }
 void sx_write_stree(sx_buf *b, const sx_stree *t, const sx_names *names, int time_units, int int_labels)
 {
@@ -74,23 +84,25 @@ static void l_leaf(wctx *cx, int p)
     const char *pre = NULL;
     switch (t->kind[p]) {
     default:
-        if (cx->names == NULL) sx_buf_printf(cx->b, "%d_%d:%.8lf", t->sp_index[p], t->paralog[p], len);
-        else sx_buf_printf(cx->b, "%s_%d:%.8lf", nm(cx->names, t->sp_index[p]), t->paralog[p], len);
+        if (cx->names == NULL) sx_buf_put_int(cx->b, t->sp_index[p]);
+        else sx_buf_puts(cx->b, nm(cx->names, t->sp_index[p]));
+        sx_buf_putc(cx->b, '_'); sx_buf_put_int(cx->b, t->paralog[p]);
+        put_len(cx->b, len);
         return;
     case LOSS: pre = "Lost"; break;
     case RTRFR: pre = "Rtransf"; break;
     case RGC: pre = "Rgc"; break;
     }
-    if (t->conts[p] == -1) sx_buf_printf(cx->b, "%s-%d_%d:%.8lf", pre, t->index[p], t->paralog[p], len);
-    else if (st->n_child[t->conts[p]] == 0 && cx->names != NULL) sx_buf_printf(cx->b, "%s-%s_%d:%.8lf", pre, nm(cx->names, t->sp_index[p]), t->paralog[p], len);
-    else sx_buf_printf(cx->b, "%s-%d_%d:%.8lf", pre, st->index[t->conts[p]], t->paralog[p], len);
+    if (t->conts[p] == -1) sx_buf_printf(cx->b, "%s-%d_%d", pre, t->index[p], t->paralog[p]);
+    else if (st->n_child[t->conts[p]] == 0 && cx->names != NULL) sx_buf_printf(cx->b, "%s-%s_%d", pre, nm(cx->names, t->sp_index[p]), t->paralog[p]);
+    else sx_buf_printf(cx->b, "%s-%d_%d", pre, st->index[t->conts[p]], t->paralog[p]);
+    put_len(cx->b, len);
 }
 static void l_close(wctx *cx, int p)
 {
     const sx_ltree *t = cx->tree;
     double len = cx->time_units ? t->gen_length[p] * t->gen_time * t->gtime_mult[p] : t->gen_length[p];
-    if (cx->int_labels) sx_buf_printf(cx->b, ")%d:%.8lf", t->index[p], len);
-    else sx_buf_printf(cx->b, "):%.8lf", len);
+    put_close(cx->b, cx->int_labels, t->index[p], len);
 }
 void sx_write_ltree(sx_buf *b, const sx_ltree *t, const sx_names *names, int time_units, int int_labels)
 {
@@ -109,21 +121,24 @@ static void g_leaf(wctx *cx, int p)
     const char *pre = NULL;
     switch (lt->kind[t->contl[p]]) {
     default:
-        if (cx->names == NULL) sx_buf_printf(cx->b, "%d_%d_%d:%.8lf", t->sp_index[p], t->paralog[p], t->replica[p], t->bl[p]);
-        else sx_buf_printf(cx->b, "%s_%d_%d:%.8lf", nm(cx->names, t->sp_index[p]), t->paralog[p], t->replica[p], t->bl[p]);
+        if (cx->names == NULL) sx_buf_put_int(cx->b, t->sp_index[p]);
+        else sx_buf_puts(cx->b, nm(cx->names, t->sp_index[p]));
+        sx_buf_putc(cx->b, '_'); sx_buf_put_int(cx->b, t->paralog[p]);
+        sx_buf_putc(cx->b, '_'); sx_buf_put_int(cx->b, t->replica[p]);
+        put_len(cx->b, t->bl[p]);
         return;
     case LOSS: pre = "Lost"; break;
     case RTRFR: pre = "Rtransf"; break;
     case RGC: pre = "Rgc"; break;
     }
-    if (st && t->conts[p] >= 0 && st->n_child[t->conts[p]] == 0 && cx->names != NULL) sx_buf_printf(cx->b, "%s-%s_%d_0:%.8lf", pre, nm(cx->names, t->sp_index[p]), t->paralog[p], t->bl[p]);
-    else sx_buf_printf(cx->b, "%s-%d_%d_0:%.8lf", pre, (st && t->conts[p] >= 0) ? st->index[t->conts[p]] : t->contl[p], t->paralog[p], t->bl[p]);
+    if (st && t->conts[p] >= 0 && st->n_child[t->conts[p]] == 0 && cx->names != NULL) sx_buf_printf(cx->b, "%s-%s_%d_0", pre, nm(cx->names, t->sp_index[p]), t->paralog[p]);
+    else sx_buf_printf(cx->b, "%s-%d_%d_0", pre, (st && t->conts[p] >= 0) ? st->index[t->conts[p]] : t->contl[p], t->paralog[p]);
+    put_len(cx->b, t->bl[p]);
 }
 static void g_close(wctx *cx, int p)
 {
     const sx_gtree *t = cx->tree;
-    if (cx->int_labels) sx_buf_printf(cx->b, ")%d:%.8lf", t->index[p], t->bl[p]);
-    else sx_buf_printf(cx->b, "):%.8lf", t->bl[p]);
+    put_close(cx->b, cx->int_labels, t->index[p], t->bl[p]);
 }
 void sx_write_gtree(sx_buf *b, const sx_gtree *t, const sx_names *names, int int_labels)
 {
