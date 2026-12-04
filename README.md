@@ -47,6 +47,12 @@ means the multispecies coalescent without duplications.
 | MSC, 10 000 taxa × 100 loci | 2.2 s / **1.58 GB** | 0.78 s / **23 MB** | — | 0.25 s |
 | GDL, 2000 taxa × 3 loci | aborts ("MPFR out of precision") | aborts identically; with `-XR 1` completes in 9.9 s / 44 MB | — | completes, 7 MB |
 
+The table was measured with release 1.0.0. Later versions write the same output and are faster
+at large sizes: with duplications, 50,000 species need about 8× less CPU time and half the
+memory, and a locus now costs time in proportion to its size (500,000 species × 1,000 loci in
+about half an hour on 10 threads). See
+[DOCS/04-verification.md §7](DOCS/04-verification.md).
+
 * **Memory.** SimPhy allocates a gene-node array for every locus-tree node, which is quadratic
   in the number of taxa. SimPhy-X keeps trees in flat arrays, so 10 000 taxa need 23 MB
   instead of 1.58 GB, about 70× less.
@@ -200,6 +206,16 @@ where all loci share one random stream, and with the SQLite output (`-OD 1`).
   is 14.61 in fast mode and 14.62 in SimPhy.
   `tests/unif_test.c` checks the fast-mode probabilities against 2048-bit MPFR; the worst
   relative error is 2.6e-10.
+
+* **Same output as release 1.0.0.** Later versions must write what release 1.0.0 writes, byte
+  for byte, in both modes. `tests/verify_identity.py` compares a build with the release binary
+  on a matrix of commands up to 100,000 species with duplications and 500,000 without, at
+  several thread counts. Because identical files do not show that every probability is the
+  same to the last bit, `make selfcheck` builds a binary that recomputes every lineage-count
+  vector and every series with the functions of release 1.0.0 and compares the bits, and
+  `tests/lean_test.c`, `tests/f8_test.c` and `tests/compat_mpfr_test.c` compare the rewritten
+  pieces with the release code directly. See
+  [DOCS/04-verification.md §6](DOCS/04-verification.md).
 
 To reproduce the checks:
 

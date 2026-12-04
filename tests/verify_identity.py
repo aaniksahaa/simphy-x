@@ -357,7 +357,7 @@ def main():
     failed = []
     for tier, name, env, args, thr in sel:
         key = hashlib.sha1(repr((ref_md5, sorted(env.items()), args)).encode()).hexdigest()[:12]
-        rdir = os.path.join(work, "ref", f"{name}.{key}")
+        rdir = os.path.join(work, "ref", key)     # one reference run per command, whatever the case is called
         ref_note = "cached"
         if not os.path.exists(os.path.join(rdir, "rc.txt")):
             shutil.rmtree(rdir, ignore_errors=True)
@@ -394,7 +394,7 @@ def main():
     n_tilings = 0
     for tier, name, env, args, tilings in rsel:
         key = hashlib.sha1(repr((ref_md5, sorted(env.items()), args)).encode()).hexdigest()[:12]
-        rdir = os.path.join(work, "ref", f"{name}.{key}")
+        rdir = os.path.join(work, "ref", key)     # one reference run per command, whatever the case is called
         if not os.path.exists(os.path.join(rdir, "rc.txt")):
             shutil.rmtree(rdir, ignore_errors=True)
             os.makedirs(rdir)

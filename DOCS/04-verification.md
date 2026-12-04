@@ -102,7 +102,92 @@ MPFR chains, which are distributed per chain over the workers. Fast mode has no 
 part beyond the species trees; its 16-thread numbers on 20–100 loci are limited by the
 per-locus granularity (few loci per thread).
 
-## 6. Pipeline integration
+## 6. Exactness of later versions against release 1.0.0
+
+Release 1.0.0 fixed the output of both modes: data sets were made with it. Every later change
+has to leave each output byte as it was. Four things check that.
+
+**Identity harness, `tests/verify_identity.py`.** A matrix of commands is run by a reference
+binary (the release) and by the candidate at 1, 4 and 8 threads; every output file, the program
+text and the exit code are compared byte for byte (`.db` by table content). The matrix has the
+28 command lines of `verify_compat.sh` in both modes, the duplication and loss recipe of the
+large data sets from 20 to 100,000 species with several seeds and option variants (`-rg`,
+`-si`, `-rs`, population sizes from 2e5 to 1e9, high duplication rates, transfers and gene
+conversion), runs without duplications up to 500,000 species, the two diagnostic switches, and
+range cases for `-XL`: several tilings of the loci, at varying thread counts, must reproduce
+the files of the one-command run. Tiers `quick`, `full` (to 20,000 species with duplications)
+and `big` (50,000 and 100,000). Result for this version: all 134 cases identical (384 candidate
+runs, 11,854 files, 26 tilings).
+
+**What the harness cannot see.** A lineage-count probability reaches the output only through
+a comparison with a random number, so a change in its last bits almost never changes a file.
+Two deliberately wrong builds pass all 127 cases of the `full` tier: one with the truncation
+threshold of the transport at 1e-20 instead of 1e-60, one whose lean series drops terms up to
+2^-40 of a sum. Identical files therefore do not show that the numbers are the same. The next
+two checks do.
+
+**Self-checking build, `make selfcheck`.** `bin/simphy-x-selfcheck` computes every
+lineage-count vector again with the function of release 1.0.0 and every result of a lean
+series with the release loop, compares all entries bit for bit (the entries that are no longer
+stored included) and aborts on the first difference. It can run any fast-mode command, also
+as the candidate of the harness. Result: no difference over the `full` tier (3,185 locus
+trees, 153 million vector entries, 14.6 million series, none of which the lean code declined)
+and at 50,000 and 100,000 species (24 locus trees, 44 million vector entries, 4 million
+series).
+
+**Unit comparisons with the release code** (all run by `make check`):
+
+* `tests/lean_test.c`: the lean series against the release loops on random parameters, bit
+  for bit, whenever the lean code accepts. It finds the second wrong build above in 1,108 of
+  2,000 cases.
+* `tests/f8_test.c`: the integer formatting of branch lengths against `printf("%.8f")`: random
+  bit patterns over all exponents, ties of the eighth decimal, carries, subnormals, powers of
+  two and ten and their neighbours. 5.05 billion values, no difference.
+* `tests/compat_mpfr_test.c`: the compat-mode MPFR sampler against its release form (kept in
+  the test), bit for bit, the out-of-precision path included. 3,000 cases, no difference.
+
+A numeric change is accepted only if the self-checking build and these tests pass; the harness
+alone is not enough.
+
+**The oracle is not fully deterministic.** SimPhy 1.0.2 itself occasionally crashes or exits
+with an error on three of the 28 cases of `verify_compat.sh` (fixed locus trees and annotated
+species trees): in 60 runs each, `nexus_ltree_gt` failed 3 times, `nexus_ltree` 3 times and
+`fixed_msc_annot` once. `make check` then reports these cases as different although SimPhy-X
+is not involved; run it again.
+
+## 7. Performance at large sizes
+
+Duplication and loss recipe of the large data sets (`-sb f:0.000000005 -st ln:21.25,0.2
+-sp f:45500000 -lb f:2.0466e-10 -ld f:2.0466e-11`, fast mode), on a 24-thread desktop that
+other jobs shared (2026-12-04). CPU seconds / wall seconds / peak memory; the output of the
+two versions is identical in every row.
+
+| case | release 1.0.0 | this version |
+|---|---|---|
+| 50,000 species × 100 loci, 8 threads | 748 / 138 / 1.82 GB | 97 / 13.0 / 0.82 GB |
+| 100,000 species × 100 loci | 1,991 / 464 / 2.80 GB (6 threads) | 213 / 28.3 / 1.71 GB (8 threads) |
+| 200,000 species × 40 loci, 3 threads | 3,097 / 1,415 / 3.49 GB | 139 / 56 / 1.55 GB |
+| 200,000 species × 100 loci, 8 threads | — | 418 / 57 / 3.47 GB |
+| 500,000 species × 1,000 loci, 10 threads | about 14 thread-minutes per locus (stopped after 240 loci) | 11.7 CPU seconds per locus, 26 min for 950 loci, peak 12 GB (in ranges of 50 loci, before the memory changes) |
+
+Without duplications (8 threads, a 16-thread laptop): 100,000 species × 100 loci 18.3 / 2.6 /
+0.55 GB against 8.2 / 1.6 / 0.29 GB; 500,000 species × 16 loci 19.9 / 3.6 / 2.71 GB against
+6.5 / 1.6 / 1.45 GB.
+
+Three things changed in fast mode. The lineage-count vectors of a bounded subtree are
+convolved, stored and transported over the states that can be occupied (a few tens) instead of
+one state per gene leaf below the node, which removes a cost quadratic in the family size.
+The two uniformisation series no longer take a logarithm of every entry at every step to find
+where to stop. And one slow locus no longer stalls the others: loci are still written in
+order, but all threads stay busy. The cost of a locus is now linear in its size, about 11
+microseconds per node of a bounded subtree. Without duplications two thirds of the time was
+the conversion of branch lengths to text; it is now done in integers. In compat mode the MPFR
+sampler keeps the terms that do not depend on the evaluation time (200 taxa x 20 loci with
+duplications: 16.6 to 9.0 CPU seconds).
+
+Peak memory is the tree arrays of the loci in flight, about 0.4 KB per gene leaf of each.
+
+## 8. Pipeline integration
 
 Our duplication/loss pipeline script (`duploss-sim.sh --upto true --simphy-bin bin/simphy-x`) produces a
 `true-genetrees/` and `species-tree/` layout identical to the run with the shipped binary

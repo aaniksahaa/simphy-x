@@ -111,12 +111,30 @@ arithmetic; it is evaluated with a parallel post-order schedule in compat mode a
   fails, adaptive-precision MPFR (rare, kept for completeness).
 * Species tree simulation, locus tree simulation, MSC, rate heterogeneity and all
   writers are shared with compat mode.
+* Lineage-count vectors. The transport of a vector through a branch sets its high states
+  to exactly zero (relative mass below 1e-60), so `i_probs` and `o_probs` are stored up to
+  the last state that can be non-zero (`ip_len`, `op_len`), convolved over their non-zero
+  ranges and transported over those states only. Every skipped operation is an addition of
+  an exact zero to a non-negative sum, so the stored values are the ones release 1.0.0
+  computes with one entry per gene leaf.
+* Lean series. The forward and column series of release 1.0.0 follow the logarithm of every
+  entry to decide where to stop. The lean versions do the same additions, follow two
+  entries exactly, and accept their result only if no term changes a sum after the first
+  step at which the release could have stopped; otherwise the release loop runs. The
+  argument is in the comment above `unif_column_lean` in `sx_unif.c`. The lineage-count
+  sampler asks for the first states of a column only (the others are multiplied by an
+  exact zero); the column recurrence is lower triangular, so they are advanced alone.
+* Scheduling. All loci run on a pool of `threads` workers; the main thread commits finished
+  loci in order and hands out new ones while fewer than 16·threads + 8 are waiting. A locus
+  holds its locus-tree text until it is committed.
+* `-XL first-last` simulates only these loci of every replicate. A locus reads nothing
+  another locus wrote, so the files of a locus are the same in any range.
 
 ### 3.5 Command line
 
 All SimPhy 1.0.2 options are accepted with identical semantics. New options
 (letters SimPhy does not use): `-XM compat|fast` (`--mode`), `-XT n` (`--threads`,
-default: all cores), `-XV` (`--version`). Environment variables `SIMPHY_MAXLEAVES`,
+default: all cores), `-XR 0|1`, `-XL first-last` (fast mode), `-XV` (`--version`). Environment variables `SIMPHY_MAXLEAVES`,
 `SIMPHY_MAXIT`, … keep their meaning.
 
 ## 4. Verification
