@@ -198,6 +198,9 @@ def run(a):
     if os.path.isdir(out): shutil.rmtree(out)
     cmd = [a.bin, "-SR", a.nexus, "-rl", f"f:{a.loci}", "-sp", f"f:{a.pop}", "-su", f"f:{info['mu']}",
            "-hl", f"f:{info['alpha_l']}", "-cs", str(a.seed)] + RECIPE_FIXED + ["-o", out, "-XT", str(a.threads)]
+    if a.simple_rates:  # no per-locus or per-gene-tree rate draws: substitution lengths are times x mu x u_mult
+        drop = {"-hl", "-hh", "-hg"}
+        cmd = [x for i, x in enumerate(cmd) if x not in drop and (i == 0 or cmd[i - 1] not in drop)]
     if a.mode == 'fast': cmd += ["-XM", "fast"]
     if a.xr: cmd += ["-XR", "1"]
     env = dict(os.environ, SIMPHY_MAXLEAVES="20000000", SIMPHY_MAXIT="2000000000")
@@ -309,7 +312,7 @@ def main():
     p.add_argument('--bin', required=True); p.add_argument('--nexus', required=True); p.add_argument('--mode', choices=['compat', 'fast'], required=True)
     p.add_argument('--pop', type=int, required=True); p.add_argument('--loci', type=int, default=1000); p.add_argument('--threads', type=int, default=24)
     p.add_argument('--seed', type=int, default=4242); p.add_argument('--xr', action='store_true'); p.add_argument('--work', required=True)
-    p.add_argument('--label', required=True); p.add_argument('--keep', action='store_true'); p.add_argument('--no-extract', action='store_true')
+    p.add_argument('--label', required=True); p.add_argument('--simple-rates', action='store_true'); p.add_argument('--keep', action='store_true'); p.add_argument('--no-extract', action='store_true')
     p = sp.add_parser('extract'); p.add_argument('dir'); p.add_argument('out')
     p = sp.add_parser('compare'); p.add_argument('a'); p.add_argument('b'); p.add_argument('--alpha', type=float, default=0.01)
     p.add_argument('--names', default='compat,fast'); p.add_argument('--label', default=''); p.add_argument('--out', default='')
