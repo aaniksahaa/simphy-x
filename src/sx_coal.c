@@ -507,9 +507,11 @@ static double mpfr_original_prob_coal(int i_lin, int o_lin, double bound_time, i
     double sum_ret = 0;
     mpfr_inits2(precision, sum, c, c_mult, n_sum, fact, (mpfr_ptr)0);
     mpfr_set_si(sum, 0, MPFR_RNDN);
+    /* c of term i is the product of the factors j = 0..i-1, multiplied in that order: it is
+     * carried from one term to the next instead of being rebuilt (the same multiplications). */
+    mpfr_set_si(c, 1, MPFR_RNDN);
     for (i = o_lin; i <= i_lin; ++i) {
-        mpfr_set_si(c, 1, MPFR_RNDN);
-        for (j = 0; j < i; ++j) {
+        for (; j < i; ++j) {
             mpfr_set_si(c_mult, (o_lin + j) * (i_lin - j), MPFR_RNDN);
             mpfr_div_si(c_mult, c_mult, i_lin + j, MPFR_RNDN);
             mpfr_mul(c, c, c_mult, MPFR_RNDN);
@@ -543,7 +545,31 @@ typedef struct {
     mpfr_ptr lambda_i, lambda_o, initC, out_sum;
     /* temporaries (allocated once per chain) */
     mpfr_t lambda_k, sum, dif_lambdas, nsum, t2, Cx, C;
+    /* What does not depend on the time at which the CDF is evaluated, kept from the first
+     * evaluation of a root search for the following ones: the first term before its time
+     * factor (sum0, dif0) and, for every k, the running coefficient C, exp(lambda_k * bound_time)
+     * and lambda_i - lambda_k.  An MPFR result is a function of its operands and the
+     * precision, so the kept values are the ones the release computes again at every
+     * evaluation. */
+    int n_terms, have_terms;
+    mpfr_t sum0, dif0, *term_C, *term_exp, *term_dif;
 } mpfr_ctx;
+
+static void mpfr_ctx_init(mpfr_ctx *cx)
+{
+    mpfr_inits2(cx->precision, cx->lambda_k, cx->sum, cx->dif_lambdas, cx->t2, cx->Cx, cx->nsum, cx->C, cx->sum0, cx->dif0, (mpfr_ptr)0);
+    cx->have_terms = 0;
+    cx->n_terms = cx->i_lin - cx->o_lin - 1 > 0 ? cx->i_lin - cx->o_lin - 1 : 0;
+    cx->term_C = sx_malloc(sizeof(mpfr_t) * (size_t)(3 * cx->n_terms + 1));
+    cx->term_exp = cx->term_C + cx->n_terms; cx->term_dif = cx->term_exp + cx->n_terms;
+    for (int q = 0; q < 3 * cx->n_terms; ++q) mpfr_init2(cx->term_C[q], cx->precision);
+}
+static void mpfr_ctx_clear(mpfr_ctx *cx)
+{
+    for (int q = 0; q < 3 * cx->n_terms; ++q) mpfr_clear(cx->term_C[q]);
+    free(cx->term_C);
+    mpfr_clears(cx->lambda_k, cx->sum, cx->dif_lambdas, cx->t2, cx->Cx, cx->nsum, cx->C, cx->sum0, cx->dif0, (mpfr_ptr)0);
+}
 
 static double sample_cdf_mpfr(double w_time, void *vctx)
 {
@@ -554,35 +580,45 @@ static double sample_cdf_mpfr(double w_time, void *vctx)
     if (w_time <= 0) return w_time - density;
     else if (w_time >= bound_time) return 1 - density + (w_time - bound_time);
     else {
-        mpfr_set(cx->C, cx->initC, MPFR_RNDN);
-        mpfr_mul_d(cx->sum, cx->lambda_o, bound_time, MPFR_RNDN);
-        mpfr_exp(cx->sum, cx->sum, MPFR_RNDN);
-        mpfr_mul(cx->sum, cx->sum, cx->C, MPFR_RNDN);
-        mpfr_sub(cx->dif_lambdas, cx->lambda_i, cx->lambda_o, MPFR_RNDN);
-        mpfr_div(cx->sum, cx->sum, cx->dif_lambdas, MPFR_RNDN);
-        mpfr_mul_d(cx->t2, cx->dif_lambdas, w_time, MPFR_RNDN);
+        if (!cx->have_terms) {
+            mpfr_set(cx->C, cx->initC, MPFR_RNDN);
+            mpfr_mul_d(cx->sum0, cx->lambda_o, bound_time, MPFR_RNDN);
+            mpfr_exp(cx->sum0, cx->sum0, MPFR_RNDN);
+            mpfr_mul(cx->sum0, cx->sum0, cx->C, MPFR_RNDN);
+            mpfr_sub(cx->dif0, cx->lambda_i, cx->lambda_o, MPFR_RNDN);
+            mpfr_div(cx->sum0, cx->sum0, cx->dif0, MPFR_RNDN);
+            for (k = o_lin + 1; k < i_lin; ++k) {
+                int q = k - o_lin - 1;
+                ++k1;
+                mpfr_set_si(cx->lambda_k, -k * k1, MPFR_RNDN);
+                mpfr_div_si(cx->lambda_k, cx->lambda_k, 2 * pop_size, MPFR_RNDN);
+                mpfr_set_si(cx->Cx, (o_lin + k1) * (i_lin - 1 - k1), MPFR_RNDN);
+                mpfr_div_si(cx->Cx, cx->Cx, i_lin - 1 + k1, MPFR_RNDN);
+                mpfr_div_si(cx->Cx, cx->Cx, o_lin - k, MPFR_RNDN);
+                mpfr_mul(cx->C, cx->C, cx->Cx, MPFR_RNDN);
+                mpfr_set(cx->term_C[q], cx->C, MPFR_RNDN);
+                mpfr_mul_d(cx->term_exp[q], cx->lambda_k, bound_time, MPFR_RNDN);
+                mpfr_exp(cx->term_exp[q], cx->term_exp[q], MPFR_RNDN);
+                mpfr_sub(cx->term_dif[q], cx->lambda_i, cx->lambda_k, MPFR_RNDN);
+            }
+            cx->have_terms = 1;
+            k1 = o_lin - 1;
+        }
+        mpfr_mul_d(cx->t2, cx->dif0, w_time, MPFR_RNDN);
         mpfr_exp(cx->t2, cx->t2, MPFR_RNDN);
         mpfr_sub_si(cx->t2, cx->t2, 1, MPFR_RNDN);
-        mpfr_mul(cx->sum, cx->sum, cx->t2, MPFR_RNDN);
+        mpfr_mul(cx->sum, cx->sum0, cx->t2, MPFR_RNDN);
         for (k = o_lin + 1; k < i_lin; ++k) {
+            int q = k - o_lin - 1;
             ++k1;
-            mpfr_set_si(cx->lambda_k, -k * k1, MPFR_RNDN);
-            mpfr_div_si(cx->lambda_k, cx->lambda_k, 2 * pop_size, MPFR_RNDN);
-            mpfr_set_si(cx->Cx, (o_lin + k1) * (i_lin - 1 - k1), MPFR_RNDN);
-            mpfr_div_si(cx->Cx, cx->Cx, i_lin - 1 + k1, MPFR_RNDN);
-            mpfr_div_si(cx->Cx, cx->Cx, o_lin - k, MPFR_RNDN);
-            mpfr_mul(cx->C, cx->C, cx->Cx, MPFR_RNDN);
-            mpfr_mul_d(cx->nsum, cx->lambda_k, bound_time, MPFR_RNDN);
-            mpfr_exp(cx->nsum, cx->nsum, MPFR_RNDN);
-            mpfr_sub(cx->dif_lambdas, cx->lambda_i, cx->lambda_k, MPFR_RNDN);
-            mpfr_mul_d(cx->t2, cx->dif_lambdas, w_time, MPFR_RNDN);
+            mpfr_mul_d(cx->t2, cx->term_dif[q], w_time, MPFR_RNDN);
             mpfr_exp(cx->t2, cx->t2, MPFR_RNDN);
             mpfr_sub_si(cx->t2, cx->t2, 1, MPFR_RNDN);
-            mpfr_mul(cx->nsum, cx->nsum, cx->t2, MPFR_RNDN);
-            mpfr_div(cx->nsum, cx->nsum, cx->dif_lambdas, MPFR_RNDN);
+            mpfr_mul(cx->nsum, cx->term_exp[q], cx->t2, MPFR_RNDN);
+            mpfr_div(cx->nsum, cx->nsum, cx->term_dif[q], MPFR_RNDN);
             mpfr_mul_si(cx->nsum, cx->nsum, 2 * k - 1, MPFR_RNDN);
             mpfr_div_si(cx->nsum, cx->nsum, k1 + o_lin, MPFR_RNDN);
-            mpfr_mul(cx->nsum, cx->nsum, cx->C, MPFR_RNDN);
+            mpfr_mul(cx->nsum, cx->nsum, cx->term_C[q], MPFR_RNDN);
             mpfr_add(cx->sum, cx->sum, cx->nsum, MPFR_RNDN);
         }
         mpfr_mul(cx->sum, cx->sum, cx->out_sum, MPFR_RNDN);
@@ -621,11 +657,11 @@ static double mpfr_sample_once(int i_lin, int o_lin, double bound_time, int pop_
     cx.i_lin = i_lin; cx.o_lin = o_lin; cx.pop_size = pop_size; cx.precision = precision; cx.out_of_precision = 0;
     cx.bound_time = bound_time; cx.density = density;
     cx.lambda_i = lambda_i; cx.lambda_o = lambda_o; cx.initC = C0; cx.out_sum = out_sum;
-    mpfr_inits2(precision, cx.lambda_k, cx.sum, cx.dif_lambdas, cx.t2, cx.Cx, cx.nsum, cx.C, (mpfr_ptr)0);
+    mpfr_ctx_init(&cx);
     long rc = brent_root(sample_cdf_mpfr, &cx, 0.0, bound_time, (float)brent_epsilon, &result, verbosity);
     if (!cx.out_of_precision) sx_check(rc, "Error rooting the MPFRCDFCoalTimeFromXtoYLineages\n");
     *out_of_precision = cx.out_of_precision;
-    mpfr_clears(cx.lambda_k, cx.sum, cx.dif_lambdas, cx.t2, cx.Cx, cx.nsum, cx.C, (mpfr_ptr)0);
+    mpfr_ctx_clear(&cx);
     mpfr_clears(Cx, fact, lambda_i, lambda_o, C0, out_sum, (mpfr_ptr)0);
     return result;
 }
@@ -681,9 +717,9 @@ double sx_debug_mpfr_cdf(int i_lin, int o_lin, double bound_time, int pop_size, 
     cx.i_lin = i_lin; cx.o_lin = o_lin; cx.pop_size = pop_size; cx.precision = precision;
     cx.bound_time = bound_time; cx.density = 0.0;
     cx.lambda_i = lambda_i; cx.lambda_o = lambda_o; cx.initC = C0; cx.out_sum = out_sum;
-    mpfr_inits2(precision, cx.lambda_k, cx.sum, cx.dif_lambdas, cx.t2, cx.Cx, cx.nsum, cx.C, (mpfr_ptr)0);
+    mpfr_ctx_init(&cx);
     double v = sample_cdf_mpfr(w, &cx);
-    mpfr_clears(cx.lambda_k, cx.sum, cx.dif_lambdas, cx.t2, cx.Cx, cx.nsum, cx.C, (mpfr_ptr)0);
+    mpfr_ctx_clear(&cx);
     mpfr_clears(Cx, fact, lambda_i, lambda_o, C0, out_sum, (mpfr_ptr)0);
     return v;
 }
