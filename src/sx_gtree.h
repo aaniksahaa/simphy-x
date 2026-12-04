@@ -74,7 +74,11 @@ long sx_sim_mlc_gtree(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, float e
 long sx_sim_mlc_replay(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, const sx_mlc_trace *trace);
 /* Fast mode: same model, bounded waiting times sampled by uniformisation (sx_unif). */
 struct sx_unif_ws;
-long sx_sim_mlc_gtree_fast(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, float epsilon_brent, gsl_rng *seed, int *tn_lcoals, int collapse, struct sx_unif_ws *ws, int compat_probs);
+/* Fast mode, in two steps: sx_sample_mlc_counts_fast samples the lineage counts of the bounded
+ * subtrees (the only reader of the lineage-count vectors), sx_sim_mlc_gtree_fast then builds
+ * the gene tree. */
+void sx_sample_mlc_counts_fast(sx_ltree *lt, gsl_rng *seed, struct sx_unif_ws *ws, int compat_probs);
+long sx_sim_mlc_gtree_fast(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, float epsilon_brent, gsl_rng *seed, int *tn_lcoals, int collapse, struct sx_unif_ws *ws);
 
 /* Rateheter_GTbranchspec: one gamma per node in array order. */
 void sx_gtree_rateheter(sx_gtree *gt, double alpha, gsl_rng *seed);

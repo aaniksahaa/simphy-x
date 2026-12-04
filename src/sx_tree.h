@@ -18,6 +18,7 @@ typedef struct sx_stree {
     int *l_head, *n_lnodes;          /* locus-tree simulation linkage */
     struct sx_ltree *locus_tree;
     int n_nodes_hint;                /* verbosity>3: tree is printed by the caller after collapse */
+    int shares_arrays;               /* a clone: only index, l_head and n_lnodes are its own */
 } sx_stree;
 
 typedef struct sx_ltree {
@@ -60,6 +61,10 @@ sx_ltree *sx_ltree_new(int n_nodes, int n_leaves, int n_gleaves, int max_childre
 int sx_ltree_add_node(sx_ltree *t);
 void sx_ltree_free(sx_ltree *t);
 void sx_ltree_free_probs(sx_ltree *t);
+/* Frees what only the locus tree simulation and the lineage-count sampling use (lat, time,
+ * fmax_nlin, the lineage-count vectors and their index arrays); the gene tree simulation and
+ * the writers do not read them. */
+void sx_ltree_release_sim(sx_ltree *t);
 /* Collapse reachable nodes from root in post-order into the first positions,
  * then set n_nodes = new_nnodes (>= reachable) and n_leaves. Unreachable
  * nodes are dropped; lat is cleared (relink==0 semantics). */
@@ -81,5 +86,7 @@ int sx_order_traversal(const int *n_child, const int *child, int max_children, i
 
 #endif
 
-/* Deep copy of a species tree (arrays sized to n_nodes). */
+/* A copy of a species tree for one locus.  The locus tree simulation writes only index, l_head
+ * and n_lnodes of a species tree: the copy owns these and shares every other array with src,
+ * which must outlive it and must not be changed meanwhile. */
 sx_stree *sx_stree_clone(const sx_stree *src);

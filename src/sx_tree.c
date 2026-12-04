@@ -100,6 +100,7 @@ sx_stree *sx_stree_new(int n_nodes, int n_leaves, int n_gleaves, int max_childre
 static void stree_grow(sx_stree *t, int need)
 {
     if (need <= t->cap) return;
+    if (t->shares_arrays) sx_fatal("internal: a species tree clone cannot grow");
     int nc = t->cap * 2; if (nc < need) nc = need;
     t->index = sx_realloc(t->index, sizeof(int) * (size_t)nc); t->sp_index = sx_realloc(t->sp_index, sizeof(int) * (size_t)nc);
     t->n_child = sx_realloc(t->n_child, sizeof(int) * (size_t)nc); t->n_replicas = sx_realloc(t->n_replicas, sizeof(int) * (size_t)nc);
@@ -123,14 +124,18 @@ int sx_stree_add_node(sx_stree *t)
 void sx_stree_free(sx_stree *t)
 {
     if (!t) return;
-    free(t->index); free(t->sp_index); free(t->n_child); free(t->n_replicas); free(t->Ne_b); free(t->anc); free(t->child);
-    free(t->n_gen); free(t->time); free(t->gen_length); free(t->mu_mult); free(t->gtime_mult); free(t->l_head); free(t->n_lnodes);
+    if (!t->shares_arrays) {
+        free(t->sp_index); free(t->n_child); free(t->n_replicas); free(t->Ne_b); free(t->anc); free(t->child);
+        free(t->n_gen); free(t->time); free(t->gen_length); free(t->mu_mult); free(t->gtime_mult);
+    }
+    free(t->index); free(t->l_head); free(t->n_lnodes);
     free(t);
 }
 
 void sx_stree_collapse(sx_stree *t, int post_order)
 {
     if (t->root < 0) sx_fatal("CollapseSTree: no root");
+    if (t->shares_arrays) sx_fatal("internal: a species tree clone cannot be reordered");
     int *order = sx_malloc(sizeof(int) * (size_t)t->n_nodes);
     int n = sx_order_traversal(t->n_child, t->child, t->max_children, t->root, post_order, order, t->n_nodes);
     int *newpos = sx_malloc(sizeof(int) * (size_t)t->n_nodes);
@@ -231,11 +236,20 @@ int sx_ltree_add_node(sx_ltree *t)
 }
 void sx_ltree_free_probs(sx_ltree *t)
 {
+    if (!t->i_probs) return;
     for (int i = 0; i < t->n_nodes; ++i) {
         free(t->i_probs[i]); free(t->i_combprobs[i]); free(t->o_probs[i]);
         t->i_probs[i] = t->i_combprobs[i] = t->o_probs[i] = NULL;
         t->ip_len[i] = t->op_len[i] = 0;
     }
+}
+void sx_ltree_release_sim(sx_ltree *t)
+{
+    sx_ltree_free_probs(t);
+    free(t->i_probs); free(t->i_combprobs); free(t->o_probs); free(t->ip_len); free(t->op_len);
+    free(t->lat); free(t->time); free(t->fmax_nlin);
+    t->i_probs = t->i_combprobs = t->o_probs = NULL; t->ip_len = t->op_len = NULL;
+    t->lat = NULL; t->time = NULL; t->fmax_nlin = NULL;
 }
 void sx_ltree_free(sx_ltree *t)
 {
@@ -259,7 +273,7 @@ void sx_ltree_collapse(sx_ltree *t, int new_nnodes, int new_nleaves, int post_or
     for (int k = 0; k < n; ++k) newpos[order[k]] = k;
     /* free probs of unreachable nodes */
     for (int i = 0; i < t->n_nodes; ++i) if (newpos[i] < 0) { free(t->i_probs[i]); free(t->i_combprobs[i]); free(t->o_probs[i]); t->i_probs[i] = t->i_combprobs[i] = t->o_probs[i] = NULL; }
-    int cap = t->cap > new_nnodes ? t->cap : new_nnodes;
+    int cap = new_nnodes > 0 ? new_nnodes : 1;   /* exact: the arrays grew by doubling */
     permute_child(&t->child, order, newpos, t->n_child, n, cap, t->max_children);
 #define P(f) permute_int(&t->f, order, n, cap)
     P(sp_index); P(kind); P(paralog); P(n_child); P(n_lin); P(n_ilin); P(n_olin); P(fmax_nlin); P(Ne_b); P(anc); P(lat); P(conts);
@@ -385,14 +399,13 @@ long double sx_gtree_bl_length(const sx_gtree *t, int node)
 
 sx_stree *sx_stree_clone(const sx_stree *s)
 {
-    sx_stree *t = sx_stree_new(s->n_nodes, s->n_leaves, s->n_gleaves, s->max_children, s->gen_time, s->Ne, s->mu);
-    size_t n = (size_t)s->n_nodes;
-    memcpy(t->index, s->index, n * sizeof(int)); memcpy(t->sp_index, s->sp_index, n * sizeof(int)); memcpy(t->n_child, s->n_child, n * sizeof(int));
-    memcpy(t->n_replicas, s->n_replicas, n * sizeof(int)); memcpy(t->Ne_b, s->Ne_b, n * sizeof(int)); memcpy(t->anc, s->anc, n * sizeof(int));
-    memcpy(t->child, s->child, n * (size_t)s->max_children * sizeof(int));
-    memcpy(t->n_gen, s->n_gen, n * sizeof(double)); memcpy(t->time, s->time, n * sizeof(double)); memcpy(t->gen_length, s->gen_length, n * sizeof(double));
-    memcpy(t->mu_mult, s->mu_mult, n * sizeof(double)); memcpy(t->gtime_mult, s->gtime_mult, n * sizeof(double));
-    memcpy(t->l_head, s->l_head, n * sizeof(int)); memcpy(t->n_lnodes, s->n_lnodes, n * sizeof(int));
-    t->root = s->root; t->locus_tree = NULL;
+    sx_stree *t = sx_malloc(sizeof(*t));
+    *t = *s;
+    size_t n = (size_t)(s->n_nodes > 0 ? s->n_nodes : 1);
+    t->shares_arrays = 1; t->cap = s->n_nodes; t->locus_tree = NULL;
+    t->index = sx_malloc(n * sizeof(int)); t->l_head = sx_malloc(n * sizeof(int)); t->n_lnodes = sx_malloc(n * sizeof(int));
+    memcpy(t->index, s->index, (size_t)s->n_nodes * sizeof(int));
+    memcpy(t->l_head, s->l_head, (size_t)s->n_nodes * sizeof(int));
+    memcpy(t->n_lnodes, s->n_lnodes, (size_t)s->n_nodes * sizeof(int));
     return t;
 }

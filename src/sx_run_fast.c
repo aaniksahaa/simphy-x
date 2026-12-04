@@ -26,6 +26,9 @@
 #include <libgen.h>
 #include "sx_port.h"
 #include <pthread.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 enum { TAG_REP = 1, TAG_LOCUS = 2 };
 
@@ -179,11 +182,6 @@ static void fast_worker(void *vp)
     }
     j->st = st; j->gamma_l = gamma_l; j->n_gleaves = lt->n_gleaves;
 
-    sx_write_ltree(&j->ltree_line, lt, names, s->out_time, s->out_labels);
-    if (s->out_daughters) {
-        if (st.dups != 0 || st.transfr != 0 || st.gc != 0) sx_write_daughters(&j->daughters_line, lt, names);
-        else sx_buf_putc(&j->daughters_line, '\n');
-    }
     if (s->db > 0) {
         sx_db_ltree_sql(j->db_ltree_sql, sizeof j->db_ltree_sql, j->locus, R->rep, sx_get(s->lb_rate), sx_get(s->ld_rate), sx_get(s->lt_rate), sx_get(s->lgc_rate), lt->n_leaves, st.dups, st.losses, st.transfr, st.gc, st.ntrials, gamma_l, sx_get(s->lalpha_g));
         j->has_db_ltree = 1;
@@ -191,7 +189,7 @@ static void fast_worker(void *vp)
 
     int mlc = (st.dups != 0 || st.transfr != 0 || st.gc != 0);
     sx_buf gbuf; sx_buf_init(&gbuf);
-    sx_gtree *gt = sx_gtree_new((lt->n_gleaves * 2) - 1, lt->max_children, lt->gen_time);
+    sx_gtree *gt = NULL;
     for (int g = 0; g < j->ng; ++g) {
         sx_check(sx_sample_distr(r, 1, gloop), ": sampling distributions");
         sx_check(sx_check_sampled_gloop(s), ": improper sampled values");
@@ -202,8 +200,15 @@ static void fast_worker(void *vp)
         case 2: sx_out("\tSimulating gene tree %d... ", (j->locus - 1) * s->ng_trees + g + 1); break;
         default: sx_out("\n\t\tSimulating gene tree %d using a %s process...", g + 1, mlc ? "multilocus coalescent" : "multispecies coalescent"); break;
         }
+        /* The lineage-count vectors are read only when the counts are sampled, and the gene tree is
+         * needed only after that: for the last gene tree the vectors (and the other arrays only
+         * the simulation of the locus tree used) are freed before the gene tree is allocated, so
+         * the two are not held together. */
+        if (mlc) sx_sample_mlc_counts_fast(lt, r, tl_ws, getenv("SIMPHY_X_FAST_COMPATPROBS") != NULL);
+        if (g == j->ng - 1) sx_ltree_release_sim(lt);
+        if (gt == NULL) gt = sx_gtree_new((lt->n_gleaves * 2) - 1, lt->max_children, lt->gen_time);
         if (!mlc) sx_check(sx_sim_msc_gtree(lt, gt, tl_pool, r, &j->n_extralin[g], s->map > 1 ? 1 : 0, 0, collapse), ": simulating a gene tree");
-        else sx_check(sx_sim_mlc_gtree_fast(lt, gt, tl_pool, s->epsilon_brent, r, &j->n_extralin[g], collapse, tl_ws, getenv("SIMPHY_X_FAST_COMPATPROBS") != NULL), ": simulating a gene tree");
+        else sx_check(sx_sim_mlc_gtree_fast(lt, gt, tl_pool, s->epsilon_brent, r, &j->n_extralin[g], collapse, tl_ws), ": simulating a gene tree");
         if (sx_get(s->alpha_g) != 0) {
             if (verbosity > 2) sx_out("\n\t\tGenerating gene tree branch specific substitution rate heterogeneity...");
             sx_gtree_rateheter(gt, sx_get(s->alpha_g), r);
@@ -228,7 +233,16 @@ static void fast_worker(void *vp)
     snprintf(fname, sizeof fname, "%s/g_trees%.*d.trees", R->dir, R->n_ldigits, j->locus);
     sx_check(sx_buf_write_file(&gbuf, fname), "Error opening g_tree file: ");
     sx_buf_free(&gbuf); sx_buf_free(&buf);
-    sx_gtree_free(gt); sx_ltree_free(lt); if (sp) sx_stree_free(sp); if (own_names) sx_names_free(own_names); sx_settings_snapshot_free(s);
+    sx_gtree_free(gt);
+    /* The text of the locus tree is kept until the locus is committed.  It is written here, after
+     * the gene trees are gone, so that it is not held while they are simulated: nothing in the
+     * gene tree simulation changes what it prints. */
+    sx_write_ltree(&j->ltree_line, lt, names, s->out_time, s->out_labels);
+    if (s->out_daughters) {
+        if (st.dups != 0 || st.transfr != 0 || st.gc != 0) sx_write_daughters(&j->daughters_line, lt, names);
+        else sx_buf_putc(&j->daughters_line, '\n');
+    }
+    sx_ltree_free(lt); if (sp) sx_stree_free(sp); if (own_names) sx_names_free(own_names); sx_settings_snapshot_free(s);
     sx_out_capture(NULL);
     pthread_mutex_lock(&stat_mu);
     g_bridge += tl_ws->n_bridge; g_bridge_fb += tl_ws->n_bridge_fallback; g_pieces += tl_ws->n_forward_tavare; g_mpfr += tl_ws->n_mpfr;
@@ -332,6 +346,12 @@ long sx_run_fast(sx_settings *s)
 {
     sx_verbosity = s->verbosity;
     int verbosity = s->verbosity;
+#ifdef __GLIBC__
+    /* The arrays of a locus are large and loci differ much in size.  By default glibc starts to
+     * keep freed blocks of that size in the heaps of the threads, and the resident memory stays
+     * at what the largest loci once needed; with a fixed threshold they go back to the system. */
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+#endif
     fast_ctx ctx; memset(&ctx, 0, sizeof ctx);
     ctx.s = s;
     pthread_mutex_init(&ctx.mu, NULL); pthread_cond_init(&ctx.cv, NULL);

@@ -361,7 +361,9 @@ long sx_sim_mlc_replay(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, const 
     return mlc_loop(lt, gt, pool, 0.0f, NULL, NULL, 0, NULL, NULL, trace, NULL);
 }
 
-long sx_sim_mlc_gtree_fast(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, float epsilon_brent, gsl_rng *seed, int *tn_lcoals, int collapse, sx_unif_ws *ws, int compat_probs)
+/* The fast multilocus coalescent in its two steps: the lineage counts of the bounded subtrees
+ * (the only step that reads the lineage-count vectors), then the gene tree. */
+void sx_sample_mlc_counts_fast(sx_ltree *lt, gsl_rng *seed, sx_unif_ws *ws, int compat_probs)
 {
     for (int i = 0; i < lt->n_nodes; ++i) {
         int anc = lt->anc[i];
@@ -373,6 +375,10 @@ long sx_sim_mlc_gtree_fast(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, fl
     }
     if (compat_probs) sx_sample_nlineages_cdf(lt, lt->root, lt->n_gleaves, lt->Ne, 0, seed);
     else sx_sample_nlineages_fast(lt, lt->root, lt->Ne, seed, ws);
+}
+
+long sx_sim_mlc_gtree_fast(sx_ltree *lt, sx_gtree *gt, sx_lineage_pool *pool, float epsilon_brent, gsl_rng *seed, int *tn_lcoals, int collapse, sx_unif_ws *ws)
+{
     long rc = mlc_loop(lt, gt, pool, epsilon_brent, seed, tn_lcoals, 0, NULL, NULL, NULL, ws);
     if (rc != SX_NO_ERROR) return rc;
     if (collapse == 1) sx_gtree_collapse(gt, 1);
